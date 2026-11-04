@@ -44,16 +44,48 @@ const COL_MIN = 28, COL_MAX = 80;   // 竖版列宽
 const TIME_MIN = 44, TIME_MAX = 130; // 时间轴间距
 const PAD_NEWER_H = 240, PAD_OLDER_H = 140;  // 横版装箱预留（右/左）
 const PAD_NEWER_V = 150, PAD_OLDER_V = 60;   // 竖版装箱预留（上/下）
-const CHIP_FONT = "600 19px 'Space Grotesk', 'Segoe UI', system-ui, sans-serif";
-const CHIP_COUNT_FONT = '500 14px ui-monospace, Consolas, monospace';
-const GHOST_FONT = '500 15px ui-monospace, Consolas, monospace';
-const COLORS = [
-  '#EDE9DE', '#FF6B55', '#6D9BFF', '#F5C542', '#B98CFF',
-  '#4FD1B0', '#FF9F43', '#7BD389', '#FF8FB1', '#64D8E0',
-  '#9B5DE5', '#FEE440', '#00BBF9', '#E76F51', '#00F5D4',
-  '#F15BB5', '#2A9D8F', '#E9C46A', '#A06CD5', '#D4A373',
-];
-const colorAt = (i) => (i < COLORS.length ? COLORS[i] : `hsl(${Math.round((i * 137.508) % 360)}, 68%, 70%)`);
+const THEMES = {
+  default: {
+    colors: [
+      '#EDE9DE', '#FF6B55', '#6D9BFF', '#F5C542', '#B98CFF',
+      '#4FD1B0', '#FF9F43', '#7BD389', '#FF8FB1', '#64D8E0',
+      '#9B5DE5', '#FEE440', '#00BBF9', '#E76F51', '#00F5D4',
+      '#F15BB5', '#2A9D8F', '#E9C46A', '#A06CD5', '#D4A373',
+    ],
+    chipFont: "600 19px 'Space Grotesk', 'Segoe UI', system-ui, sans-serif",
+    chipCountFont: '500 14px ui-monospace, Consolas, monospace',
+    ghostFont: '500 15px ui-monospace, Consolas, monospace',
+    nodeStroke: true,
+    nodeRadius: 3.4,
+    panelColor: false,
+    tagFill: 'var(--ink)',
+    tagColor: '#EDE9DE',
+    coneColor: '#EDE9DE',
+  },
+  bauhaus: {
+    colors: [
+      '#141414', '#D7261E', '#0B4FBD', '#8A6A00', '#1F7A4D',
+      '#C2185B', '#5E35B1', '#00695C', '#E65100', '#4E342E',
+      '#283593', '#827717', '#00838F', '#AD1457', '#6D4C41',
+      '#2E7D32', '#4527A0', '#B71C1C', '#006064', '#3E2723',
+    ],
+    chipFont: "600 19px 'URW Gothic', 'Futura', 'Avenir Next', 'Century Gothic', 'Jost', 'DejaVu Sans', system-ui, sans-serif",
+    chipCountFont: "500 13px 'DejaVu Sans Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace",
+    ghostFont: "500 14px 'DejaVu Sans Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace",
+    nodeStroke: false,
+    nodeRadius: 3.8,
+    panelColor: true,
+    tagFill: 'var(--yellow)',
+    tagColor: '#141414',
+    coneColor: '#141414',
+  },
+};
+const currentThemeName = () => (document.documentElement.dataset.style === 'bauhaus' ? 'bauhaus' : 'default');
+const currentTheme = () => THEMES[currentThemeName()];
+const colorAt = (i) => {
+  const colors = currentTheme().colors;
+  return i < colors.length ? colors[i] : `hsl(${Math.round((i * 137.508) % 360)}, 68%, 70%)`;
+};
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 let measureCtx;
@@ -67,6 +99,7 @@ function textPx(text, font) {
 // 否则最右侧的名字会被 SVG 边缘裁掉，滚动到尽头也看不到。
 function chipTailPx(locals, remotes, current) {
   let need = 0;
+  const theme = currentTheme();
   const add = (width, isCurrent) => {
     need = Math.max(need, 22 + width + (isCurrent ? 27 : 0) + 8);
   };
@@ -78,8 +111,8 @@ function chipTailPx(locals, remotes, current) {
   }
   for (const names of localGroups.values()) {
     const [first, ...rest] = names;
-    let width = textPx(first, CHIP_FONT);
-    if (rest.length) width += 7 + textPx('· ' + rest.join(' · '), CHIP_COUNT_FONT);
+    let width = textPx(first, theme.chipFont);
+    if (rest.length) width += 7 + textPx('· ' + rest.join(' · '), theme.chipCountFont);
     add(width, names.includes(current));
   }
   const localNames = new Set(locals.map((r) => r.name));
@@ -95,12 +128,12 @@ function chipTailPx(locals, remotes, current) {
   }
   for (const names of remoteGroups.values()) {
     const [first, ...rest] = names;
-    let width = textPx(first, CHIP_FONT);
-    if (rest.length) width += 7 + textPx('· ' + rest.join(' · '), CHIP_COUNT_FONT);
+    let width = textPx(first, theme.chipFont);
+    if (rest.length) width += 7 + textPx('· ' + rest.join(' · '), theme.chipCountFont);
     add(width, false);
   }
   for (const r of remotes) {
-    if (ghostNames.has(r.name)) add(textPx(r.name, GHOST_FONT), false);
+    if (ghostNames.has(r.name)) add(textPx(r.name, theme.ghostFont), false);
   }
   return need;
 }
@@ -586,11 +619,11 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     if (h) {
       const x1 = older - thickness / 2;
       const x2 = newer + thickness / 2;
-      panels.push({ x: x1, y: lane - thickness / 2, w: Math.max(0, x2 - x1), h: thickness, chain: ch.chain });
+      panels.push({ x: x1, y: lane - thickness / 2, w: Math.max(0, x2 - x1), h: thickness, chain: ch.chain, color: ch.color });
     } else {
       const y1 = newer - thickness / 2;
       const y2 = older + thickness / 2;
-      panels.push({ x: lane - thickness / 2, y: y1, w: thickness, h: Math.max(0, y2 - y1), chain: ch.chain });
+      panels.push({ x: lane - thickness / 2, y: y1, w: thickness, h: Math.max(0, y2 - y1), chain: ch.chain, color: ch.color });
     }
   }
 
@@ -612,7 +645,9 @@ const edgeEl = (e) => {
 
 const nodeEl = (n) => {
   const cls = 'node' + (n.head ? ' head' : '') + (n.isNew ? ' new' : '') + dim(n.chain);
-  return `<circle class="${cls}" cx="${S(n.x)}" cy="${S(n.y)}" r="3.4" style="stroke:${n.color};fill:${n.color}"/>`;
+  const theme = currentTheme();
+  const paint = theme.nodeStroke ? `stroke:${n.color};fill:${n.color}` : `fill:${n.color}`;
+  return `<circle class="${cls}" cx="${S(n.x)}" cy="${S(n.y)}" r="${theme.nodeRadius}" style="${paint}"/>`;
 };
 
 const chainLineEl = (points, color, chain) => points.length > 1
@@ -679,7 +714,7 @@ function placeHorizontalCones() {
     path.setAttribute('class', 'chip-cone chip-cone-h chip-local');
     path.setAttribute('d',
       `M ${S(x0)} ${S(cy)} L ${S(x0 + lowerH)} ${S(cy - halfW)} L ${S(xr)} ${S(cy)} L ${S(x0 + lowerH)} ${S(cy + halfW)} Z`);
-    path.style.fill = t.style.fill || '#EDE9DE';
+    path.style.fill = t.style.fill || currentTheme().coneColor;
     const chain = t.getAttribute('data-chain');
     if (chain) path.setAttribute('data-chain', chain);
     chips.appendChild(path);
@@ -755,8 +790,11 @@ function render(data) {
   remoteFrontParts.push(...branchStartHtml);
   const ringsHtml = L.remoteRings.map(ringEl).join('');
 
-  const panelHtml = L.panels.map((p) =>
-    `<rect class="glass${dim(p.chain)}" x="${S(p.x)}" y="${S(p.y)}" width="${S(Math.max(0, p.w))}" height="${S(Math.max(0, p.h))}" rx="${S(Math.min(p.w, p.h) / 2)}"/>`).join('');
+  const coloredPanels = currentTheme().panelColor;
+  const panelHtml = L.panels.map((p) => coloredPanels
+    ? `<rect class="glass${dim(p.chain)}" x="${S(p.x)}" y="${S(p.y)}" width="${S(Math.max(0, p.w))}" height="${S(Math.max(0, p.h))}" style="fill:${p.color};stroke:${p.color}"/>`
+    : `<rect class="glass${dim(p.chain)}" x="${S(p.x)}" y="${S(p.y)}" width="${S(Math.max(0, p.w))}" height="${S(Math.max(0, p.h))}" rx="${S(Math.min(p.w, p.h) / 2)}"/>`
+  ).join('');
 
   $('#backLocal').innerHTML = edgeHtml;
   $('#backDots').innerHTML = nodeHtml;
@@ -911,12 +949,12 @@ function render(data) {
     const maxX = L.svgW - 4 - labelW / 2;
     if (isH()) {
       // 横版：三角在提交点上方，vX.X.X 在三角上方
-      chips.push(`<polygon class="tag-mark${cls}" points="${S(p.x - 4.5)},${S(p.y - 20)} ${S(p.x + 4.5)},${S(p.y - 20)} ${S(p.x)},${S(p.y - 13.5)}" style="fill:var(--ink)"/>`);
+      chips.push(`<polygon class="tag-mark${cls}" points="${S(p.x - 4.5)},${S(p.y - 20)} ${S(p.x + 4.5)},${S(p.y - 20)} ${S(p.x)},${S(p.y - 13.5)}" style="fill:${currentTheme().tagFill}"/>`);
       const tx = clamp(p.x, minX, maxX);
       chips.push(`<text class="tag-name${cls}" x="${S(tx)}" y="${S(p.y - 26)}" text-anchor="middle">${esc(label)}</text>`);
     } else {
       // 竖版：三角在提交点左侧，vX.X.X 在三角上方
-      chips.push(`<polygon class="tag-mark${cls}" points="${S(p.x - 20)},${S(p.y - 4.5)} ${S(p.x - 20)},${S(p.y + 4.5)} ${S(p.x - 13.5)},${S(p.y)}" style="fill:var(--ink)"/>`);
+      chips.push(`<polygon class="tag-mark${cls}" points="${S(p.x - 20)},${S(p.y - 4.5)} ${S(p.x - 20)},${S(p.y + 4.5)} ${S(p.x - 13.5)},${S(p.y)}" style="fill:${currentTheme().tagFill}"/>`);
       const tx = clamp(p.x - 16.75, minX, maxX);
       chips.push(`<text class="tag-name${cls}" x="${S(tx)}" y="${S(p.y - 9)}" text-anchor="middle">${esc(label)}</text>`);
     }
@@ -1023,7 +1061,7 @@ function updateTimeline(L, W, H) {
   }
   for (const t of (lastData.tags || [])) {
     const tt = L.timeOf.get(t.hash);
-    if (tt !== undefined) push(tt, '#EDE9DE');
+    if (tt !== undefined) push(tt, currentTheme().tagColor);
   }
   const pos = horizontal ? 'left' : 'top';
   $('#tl-marks').innerHTML = marks.map((m) => `<span class="tl-mark" style="${pos}:${(m.r * 100).toFixed(2)}%;background:${m.color}"></span>`).join('');
@@ -1402,6 +1440,14 @@ function bindUi() {
   autoBtn.addEventListener('click', () => setAuto(!autoBtn.classList.contains('on')));
   try { if (localStorage.getItem('gitty-auto-fetch') === '1') setAuto(true); } catch {}
 
+  const styleBtn = $('#style-toggle');
+  if (styleBtn) {
+    styleBtn.addEventListener('click', () => {
+      applyStyle(currentThemeName() === 'bauhaus' ? 'default' : 'bauhaus');
+    });
+  }
+  syncStyleButton();
+
   let resizeTimer = 0;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
@@ -1484,6 +1530,32 @@ function setMode(mode) {
   // 两套视角的名字/当前分支标记靠 CSS 显隐，切换后重新量一次
   if (isH()) requestAnimationFrame(placeHorizontalCones);
   else if (lastLayout) requestAnimationFrame(() => fitVerticalChips(lastLayout.svgW));
+}
+
+function syncStyleButton() {
+  const btn = $('#style-toggle');
+  if (!btn) return;
+  const bauhaus = currentThemeName() === 'bauhaus';
+  btn.textContent = bauhaus ? '原版' : '包豪斯';
+  btn.title = bauhaus ? '切换到原版风格' : '切换到包豪斯风格';
+  btn.dataset.style = bauhaus ? 'bauhaus' : 'default';
+}
+
+function applyStyle(style, persist = true) {
+  const bauhaus = style === 'bauhaus';
+  document.documentElement.dataset.style = bauhaus ? 'bauhaus' : 'default';
+  // 两套主题各自是完整样式表：同一时刻只让一张生效
+  const d = document.getElementById('theme-default');
+  const b = document.getElementById('theme-bauhaus');
+  if (d) d.media = bauhaus ? 'not all' : 'all';
+  if (b) b.media = bauhaus ? 'all' : 'not all';
+  if (persist) {
+    try { localStorage.setItem('gitty-style', bauhaus ? 'bauhaus' : 'default'); } catch {}
+  }
+  syncStyleButton();
+  // 调色板、节点/玻璃带/标签的 JS 内联样式也要按主题重算
+  chainColors.clear();
+  if (lastData) render(lastData);
 }
 
 async function refresh() {

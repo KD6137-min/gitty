@@ -4,7 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Gitty</title>
-    <link rel="stylesheet" href="/style.css" />
+    <link id="theme-default" rel="stylesheet" href="/style.css" media="all" />
+    <link id="theme-bauhaus" rel="stylesheet" href="/bauhaus.css" media="not all" />
+    <script>
+      (function () {
+        try {
+          var q = new URLSearchParams(location.search).get('style');
+          var saved = localStorage.getItem('gitty-style');
+          var style = q === 'bauhaus' ? 'bauhaus' : q === 'default' ? 'default' : saved === 'bauhaus' ? 'bauhaus' : 'default';
+          document.documentElement.dataset.style = style;
+          document.getElementById('theme-default').media = style === 'bauhaus' ? 'not all' : 'all';
+          document.getElementById('theme-bauhaus').media = style === 'bauhaus' ? 'all' : 'not all';
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <main class="radar" aria-live="polite">
@@ -42,6 +55,7 @@
               <button type="button" data-orient="h" class="on" aria-pressed="true">横</button>
               <button type="button" data-orient="v" aria-pressed="false">竖</button>
             </div>
+            <button id="style-toggle" class="tool-btn" title="切换到包豪斯风格">包豪斯</button>
             <div id="notice" class="notice" hidden></div>
             <div class="mode-toggle" id="mode-toggle" data-active="local" role="group" aria-label="视角：本地 / 远端">
               <span class="pill" aria-hidden="true"></span>
