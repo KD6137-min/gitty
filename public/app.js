@@ -44,6 +44,9 @@ const COL_MIN = 28, COL_MAX = 80;   // 竖版列宽
 const TIME_MIN = 44, TIME_MAX = 130; // 时间轴间距
 const PAD_NEWER_H = 240, PAD_OLDER_H = 140;  // 横版装箱预留（右/左）
 const PAD_NEWER_V = 150, PAD_OLDER_V = 60;   // 竖版装箱预留（上/下）
+const CHIP_FONT = "600 19px 'Space Grotesk', 'Segoe UI', system-ui, sans-serif";
+const CHIP_COUNT_FONT = '500 14px ui-monospace, Consolas, monospace';
+const GHOST_FONT = '500 15px ui-monospace, Consolas, monospace';
 const COLORS = [
   '#EDE9DE', '#FF6B55', '#6D9BFF', '#F5C542', '#B98CFF',
   '#4FD1B0', '#FF9F43', '#7BD389', '#FF8FB1', '#64D8E0',
@@ -53,6 +56,54 @@ const COLORS = [
 const colorAt = (i) => (i < COLORS.length ? COLORS[i] : `hsl(${Math.round((i * 137.508) % 360)}, 68%, 70%)`);
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+let measureCtx;
+function textPx(text, font) {
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+  if (!measureCtx) return String(text).length * 10;
+  measureCtx.font = font;
+  return measureCtx.measureText(String(text)).width;
+}
+// 横版名字画在尖端右侧，需要按最长名字预留尾部空间；
+// 否则最右侧的名字会被 SVG 边缘裁掉，滚动到尽头也看不到。
+function chipTailPx(locals, remotes, current) {
+  let need = 0;
+  const add = (width, isCurrent) => {
+    need = Math.max(need, 22 + width + (isCurrent ? 27 : 0) + 8);
+  };
+  const localGroups = new Map();
+  for (const r of locals) {
+    const names = localGroups.get(r.hash) || [];
+    names.push(r.name);
+    localGroups.set(r.hash, names);
+  }
+  for (const names of localGroups.values()) {
+    const [first, ...rest] = names;
+    let width = textPx(first, CHIP_FONT);
+    if (rest.length) width += 7 + textPx('· ' + rest.join(' · '), CHIP_COUNT_FONT);
+    add(width, names.includes(current));
+  }
+  const localNames = new Set(locals.map((r) => r.name));
+  const ghostNames = new Set(remotes
+    .filter((r) => !localNames.has(r.name.replace(/^[^/]+\//, '')))
+    .map((r) => r.name));
+  const remoteGroups = new Map();
+  for (const r of remotes) {
+    if (ghostNames.has(r.name)) continue;
+    const names = remoteGroups.get(r.hash) || [];
+    names.push(r.name);
+    remoteGroups.set(r.hash, names);
+  }
+  for (const names of remoteGroups.values()) {
+    const [first, ...rest] = names;
+    let width = textPx(first, CHIP_FONT);
+    if (rest.length) width += 7 + textPx('· ' + rest.join(' · '), CHIP_COUNT_FONT);
+    add(width, false);
+  }
+  for (const r of remotes) {
+    if (ghostNames.has(r.name)) add(textPx(r.name, GHOST_FONT), false);
+  }
+  return need;
+}
 const chainColors = new Map();
 const seen = new Set();
 let focusChain = null;
@@ -163,6 +214,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     .sort((a, b) => claimRank(a.name) - claimRank(b.name) || tipTime(a) - tipTime(b) || a.name.localeCompare(b.name));
   const remotes = data.refs.filter((r) => r.kind === 'remote' && !/\/HEAD$/.test(r.name))
     .sort((a, b) => a.name.localeCompare(b.name));
+  const tailH = h ? Math.max(TAIL_H, Math.ceil(chipTailPx(locals, remotes, current))) : TAIL_H;
 
   // 链认领
   const chainOf = new Map();
@@ -235,10 +287,10 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   // —— 时间轴 ——
   const n = commits.length;
   const timeAvail = h
-    ? Math.max(viewportW - MARGIN_TIME * 2 - TAIL_H, 80)
+    ? Math.max(viewportW - MARGIN_TIME * 2 - tailH, 80)
     : Math.max(viewportH - TAIL_TOP - TAIL_BOTTOM, 80);
   const spacing = n <= 1 ? 0 : clamp(timeAvail / (n - 1), TIME_MIN, TIME_MAX);
-  const timeLen = MARGIN_TIME * 2 + Math.max(0, n - 1) * spacing + (h ? TAIL_H : TAIL_TOP + TAIL_BOTTOM);
+  const timeLen = MARGIN_TIME * 2 + Math.max(0, n - 1) * spacing + (h ? tailH : TAIL_TOP + TAIL_BOTTOM);
   // 时间坐标：横版最新在右；竖版最新在上
   const timeOf = new Map(commits.map((c, i) => [c.hash, h
     ? MARGIN_TIME + (n - 1 - i) * spacing
@@ -622,7 +674,9 @@ function placeHorizontalCones() {
     const halfW = 6.5, upperH = 6, lowerH = 12;
     const xr = x0 + lowerH + upperH;
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('class', 'chip-cone chip-cone-h');
+    // chip-local 让远端视角切换时和分支名一起被 CSS 立即隐藏，
+    // 否则这个独立 path 要等下一次完整重绘才会消失。
+    path.setAttribute('class', 'chip-cone chip-cone-h chip-local');
     path.setAttribute('d',
       `M ${S(x0)} ${S(cy)} L ${S(x0 + lowerH)} ${S(cy - halfW)} L ${S(xr)} ${S(cy)} L ${S(x0 + lowerH)} ${S(cy + halfW)} Z`);
     path.style.fill = t.style.fill || '#EDE9DE';
@@ -1427,8 +1481,9 @@ function setMode(mode) {
     b.classList.toggle('on', on);
     b.setAttribute('aria-pressed', String(on));
   });
-  // 两套视角的名字靠 CSS 显隐，切换后重新量一次宽度
-  if (!isH() && lastLayout) requestAnimationFrame(() => fitVerticalChips(lastLayout.svgW));
+  // 两套视角的名字/当前分支标记靠 CSS 显隐，切换后重新量一次
+  if (isH()) requestAnimationFrame(placeHorizontalCones);
+  else if (lastLayout) requestAnimationFrame(() => fitVerticalChips(lastLayout.svgW));
 }
 
 async function refresh() {
