@@ -44,6 +44,8 @@ const COL_MIN = 28, COL_MAX = 80;   // 竖版列宽
 const TIME_MIN = 44, TIME_MAX = 130; // 时间轴间距
 const PAD_NEWER_H = 240, PAD_OLDER_H = 140;  // 横版装箱预留（右/左）
 const PAD_NEWER_V = 150, PAD_OLDER_V = 60;   // 竖版装箱预留（上/下）
+// 与 style.css 的 --font-mono 保持一致，画布量字和实际渲染才不会偏差
+const MONO = "'JetBrains Mono', 'JetBrainsMono Nerd Font', 'JetBrainsMonoNL Nerd Font', ui-monospace, 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', monospace";
 const THEMES = {
   default: {
     colors: [
@@ -52,9 +54,9 @@ const THEMES = {
       '#9B5DE5', '#FEE440', '#00BBF9', '#E76F51', '#00F5D4',
       '#F15BB5', '#2A9D8F', '#E9C46A', '#A06CD5', '#D4A373',
     ],
-    chipFont: "600 19px 'Space Grotesk', 'Segoe UI', system-ui, sans-serif",
-    chipCountFont: '500 14px ui-monospace, Consolas, monospace',
-    ghostFont: '500 15px ui-monospace, Consolas, monospace',
+    chipFont: `600 19px ${MONO}`,
+    chipCountFont: `500 14px ${MONO}`,
+    ghostFont: `500 15px ${MONO}`,
     nodeStroke: true,
     nodeRadius: 3.4,
     panelColor: false,
@@ -397,6 +399,24 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   }
   const lanes = laneRanges.length;
 
+  // 横版名字定位：同一条车道上最靠“新”的提交时间。名字画在尖端右侧，
+  // 若该位置右侧还有同车道的线（例如分支已合进 dev、尖端停在 dev 的历史中间），
+  // 名字就会压在线上一整段，需要抬到线上方。
+  const laneMaxT = new Array(lanes).fill(-Infinity);
+  const laneMinT = new Array(lanes).fill(Infinity);
+  const chainMaxT = new Map();
+  for (const ch of chains) {
+    const lane = laneOfChain.get(ch.id);
+    let mx = -Infinity;
+    for (const x of ch.commits) {
+      const t = timeOf.get(x);
+      mx = Math.max(mx, t);
+      if (lane === undefined) continue;
+      laneMaxT[lane] = Math.max(laneMaxT[lane], t);
+      laneMinT[lane] = Math.min(laneMinT[lane], t);
+    }
+    if (ch.commits.length) chainMaxT.set(ch.id, mx);
+  }
   // —— 车道轴位置 ——
   const laneAvail = h ? Math.max(viewportH - MARGIN_LANE * 2, 24) : Math.max(viewportW - MARGIN_LANE * 2, 24);
   const laneSize = lanes > 1
@@ -632,6 +652,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     edges, nodes, stats, remoteChains, remoteExtraEdges, remoteBranchStarts, remoteReach,
     remoteRings: [...ringMap.values()], panels, chainOf, chainById,
     locals, current, ghostChains, chainColorOf, laneOfChain, pt,
+    laneMaxT, laneMinT, chainMaxT,
   };
 }
 
@@ -694,18 +715,96 @@ function fitVerticalChips(svgW) {
   }
 }
 
+// 横版：名字被抬高或本来就很长时，同一条车道上相邻分支的名字会互相压住。
+// 从左往右依次检查，把右边的名字继续往右让开（留在 SVG 内），避免叠字。
+function fitHorizontalChips(svgW) {
+  if (!svgW) return;
+  const svg = $('#canvas');
+  const bounds = svg ? svg.getBoundingClientRect() : null;
+  const items = [];
+  for (const t of document.querySelectorAll('#chips text.chip:not(.merge-label)')) {
+    if (getComputedStyle(t).display === 'none') continue;
+    t.removeAttribute('transform');
+    const r = t.getBoundingClientRect();
+    if (!r.width) continue;
+    items.push({ t, current: t.classList.contains('current'), left: r.left, right: r.right, top: r.top, bottom: r.bottom, dx: 0 });
+  }
+  // 当前分支的名字钉在尖端，优先放；其余名字再按从左到右避让，避免把当前分支挤离尖端
+  items.sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0) || a.left - b.left || a.top - b.top);
+  const placed = [];
+  for (const it of items) {
+    for (const p of placed) {
+      // 文字包围盒的行高比字形大一圈；竖向只有真正叠在一起才处理
+      const oy = Math.min(it.bottom, p.bottom) - Math.max(it.top, p.top);
+      if (oy <= 12) continue;
+      // 同一行内保证名字之间至少留 8px 空隙
+      if (it.left >= p.right + 8 || it.right <= p.left - 8) continue;
+      // 给当前分支右侧的锥形标记留出位置
+      const dx = (p.current ? p.right + 30 : p.right + 8) - it.left;
+      if (dx > 0) { it.dx += dx; it.left += dx; it.right += dx; }
+    }
+    placed.push(it);
+  }
+  const margin = 3;
+  const rightLimit = bounds ? bounds.right - margin : Infinity;
+  for (const it of items) {
+    if (it.dx <= 0) continue;
+    // 以 SVG 右缘为限，避免让位后反被裁掉
+    const dx = Math.min(it.dx, Math.max(0, rightLimit - it.right));
+    if (dx > 0) it.t.setAttribute('transform', `translate(${S(dx)} 0)`);
+  }
+}
+
+// 合并后的远端名字可能比右侧预留（TAIL_H）更宽；按实际渲染宽度把 SVG 向右扩一点，
+// 避免最后一个名字被画布裁掉。只加尾部空白，不改任何坐标。
+function expandSvgForChips(svgW, svgH) {
+  const svg = $('#canvas');
+  if (!svg) return 0;
+  const bounds = svg.getBoundingClientRect();
+  let need = bounds.right;
+  for (const t of document.querySelectorAll('#chips text.chip')) {
+    if (getComputedStyle(t).display === 'none') continue;
+    const r = t.getBoundingClientRect();
+    if (r.width) need = Math.max(need, r.right + (t.classList.contains('current') ? 30 : 0));
+  }
+  const extra = Math.ceil(need + 10 - bounds.right);
+  if (extra <= 0) return 0;
+  const width = Math.max(svgW, Math.ceil(bounds.width)) + extra;
+  svg.setAttribute('viewBox', `0 0 ${width} ${svgH}`);
+  svg.style.width = `${width}px`;
+  const mask = svg.querySelector('mask#ringHoles');
+  if (mask) {
+    mask.setAttribute('width', String(width));
+    const rect = mask.querySelector('rect');
+    if (rect) rect.setAttribute('width', String(width));
+  }
+  return width;
+}
+
 // 横版当前分支锥形标记：放在名字右侧，右半边保持菱形、左半边拉长，即竖版锥形旋转 90°
 function placeHorizontalCones() {
   const chips = $('#chips');
   if (!chips) return;
   chips.querySelectorAll('.chip-cone-h').forEach((n) => n.remove());
+  const svg = $('#canvas');
+  const origin = svg ? svg.getBoundingClientRect() : null;
   for (const t of chips.querySelectorAll('text.chip.current')) {
     if (getComputedStyle(t).display === 'none') continue;
-    let b;
-    try { b = t.getBBox(); } catch { continue; }
-    if (!b.width) continue;
-    const x0 = b.x + b.width + 8;
-    const cy = b.y + b.height / 2;
+    // 用屏幕坐标取右边缘，兼容 fitHorizontalChips 给名字加的 translate
+    const r = origin ? t.getBoundingClientRect() : null;
+    if (r && !r.width) continue;
+    let xRight, cy;
+    if (r && origin) {
+      xRight = r.right - origin.left;
+      cy = (r.top + r.bottom) / 2 - origin.top;
+    } else {
+      let b;
+      try { b = t.getBBox(); } catch { continue; }
+      if (!b.width) continue;
+      xRight = b.x + b.width;
+      cy = b.y + b.height / 2;
+    }
+    const x0 = xRight + 8;
     const halfW = 6.5, upperH = 6, lowerH = 12;
     const xr = x0 + lowerH + upperH;
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -728,7 +827,68 @@ let knownChains = new Set();
 let lastRevision = null;
 let lastRepo = null;
 
+// —— 视图层折叠 rebase / cherry-pick 副本 ——
+// 旧分支 ref 还停在旧副本上，但同一改动已经以新副本被合并进别的分支时，
+// 把 ref 的视图位置移到新副本，并隐藏旧副本及其独占历史（不改 Git 数据）。
+function collapseRebasedCopies(data) {
+  const commits = data.commits || [];
+  if (!commits.length) return;
+  const byHash = new Map(commits.map((c) => [c.hash, c]));
+  const refHashes = new Set((data.refs || []).map((r) => r.hash));
+  const hasChild = new Set();
+  for (const c of commits) {
+    for (const p of c.parents) if (byHash.has(p)) hasChild.add(p);
+  }
+  // 原始 refs/tags 能到达的提交：新副本必须已经进入某条分支历史，才值得把 ref 移过去
+  const reachable = new Set();
+  {
+    const stack = [...refHashes, ...(data.tags || []).map((t) => t.hash)];
+    while (stack.length) {
+      const h = stack.pop();
+      if (reachable.has(h) || !byHash.has(h)) continue;
+      reachable.add(h);
+      for (const p of byHash.get(h).parents) stack.push(p);
+    }
+  }
+  const groups = new Map();
+  for (const c of commits) {
+    if (!Number.isFinite(c.authorTime) || !c.subject) continue;
+    const key = `${c.authorTime}\u0000${c.author}\u0000${c.email}\u0000${c.subject}`;
+    const arr = groups.get(key) || [];
+    arr.push(c);
+    groups.set(key, arr);
+  }
+  const remap = new Map();
+  for (const arr of groups.values()) {
+    if (arr.length < 2) continue;
+    arr.sort((a, b) => a.time - b.time);
+    for (let i = 0; i < arr.length - 1; i++) {
+      const a = arr[i], b = arr[i + 1];
+      // 旧副本必须是 ref 的尖端且没有子提交（整条旧分支可隐藏）；
+      // 新副本不能自己也有 ref，否则是两个现存分支，不能合并显示。
+      if (!refHashes.has(a.hash) || hasChild.has(a.hash) || refHashes.has(b.hash)) continue;
+      if (!reachable.has(b.hash)) continue;
+      remap.set(a.hash, b.hash);
+    }
+  }
+  if (!remap.size) return;
+  data.refs = data.refs.map((r) => (remap.has(r.hash) ? { ...r, hash: remap.get(r.hash) } : r));
+  // 只保留从 refs / tags 仍可达的提交，旧副本独占的历史随之消失
+  const roots = new Set(data.refs.map((r) => r.hash));
+  for (const t of (data.tags || [])) roots.add(t.hash);
+  const keep = new Set();
+  const stack = [...roots];
+  while (stack.length) {
+    const h = stack.pop();
+    if (keep.has(h) || !byHash.has(h)) continue;
+    keep.add(h);
+    for (const p of byHash.get(h).parents) stack.push(p);
+  }
+  data.commits = commits.filter((c) => keep.has(c.hash));
+}
+
 function render(data) {
+  collapseRebasedCopies(data);
   lastData = data;
   const scroll = $('#scroll');
   const W = scroll.clientWidth || Math.max(window.innerWidth, 400);
@@ -827,8 +987,9 @@ function render(data) {
     arr.sort((a, b) => a.time - b.time);
     for (let i = 0; i < arr.length - 1; i++) {
       const a = arr[i], b = arr[i + 1];
-      // 只连“旧的无 ref 副本 → 新的有 ref 副本”，避免误连两个现存分支
-      if (namedCommit(a) || !namedCommit(b)) continue;
+      // 只连“一有一无”的副本，避免把两个都现存的分支误连；两个方向都可能是
+      // rebase/cherry-pick：旧分支没动但新副本被合并，或分支已前进到新副本。
+      if (namedCommit(a) === namedCommit(b)) continue;
       const pa = pointOf.get(a.hash), pb = pointOf.get(b.hash);
       if (!pa || !pb) continue;
       const link = rebaseLinkPath(pa, pb);
@@ -843,14 +1004,30 @@ function render(data) {
   // 名字：横版在尖端右侧；竖版在尖端上方
   const chips = [];
   const drawn = new Set();
+  // 横版：名字锚点右侧的**本链横向线**是否还继续。只关心这条线；从尖端发出的
+  // 汇入边是斜线，名字跨过去没关系。有横向线时抬到线上方；行距太密且上一条线
+  // 正好经过名字范围时保持居中，避免侵入上一条车道线。
+  const labelPlan = (lane, anchorT, hash, width) => {
+    if (!isH() || lane === undefined) return { lift: false };
+    const chainMax = L.chainMaxT.get(L.chainOf.get(hash)) ?? -Infinity;
+    if (!(chainMax > anchorT + 1)) return { lift: false };
+    if (L.laneSize >= 26) return { lift: true };
+    const aboveMax = lane > 0 ? (L.laneMaxT[lane - 1] ?? -Infinity) : -Infinity;
+    const aboveMin = lane > 0 ? (L.laneMinT[lane - 1] ?? Infinity) : Infinity;
+    const x0 = anchorT + 22, x1 = x0 + width;
+    const crossesAbove = aboveMax > aboveMin && x1 >= aboveMin - 6 && x0 <= aboveMax + 6;
+    return { lift: !crossesAbove };
+  };
   // 竖版按每个 / 分行；横版仍然用 / 连回一整行
   const splitName = (name) => String(name).split('/').filter(Boolean);
-  const chipText = (x, y, lines, color, chainId, extraCls = '', extraHtml = '', current = false) => {
+  const chipText = (x, y, lines, color, chainId, extraCls = '', extraHtml = '', current = false, lift = false) => {
     const cls = `chip${extraCls}${dim(chainId)}`;
     if (isH()) {
       const text = lines.filter(Boolean).join('/');
+      // 分支名默认压在车道线上；若右侧还有线延续，抬到线上方，避免把线切断
+      const baseY = lift ? y - 10 : y + 6.5;
       // 横版当前分支的锥形标记在渲染后按文本宽度放置（placeHorizontalCones）
-      return `<text class="${cls}" data-chain="${esc(chainId)}" x="${S(x + 22)}" y="${S(y + 6.5)}" style="fill:${color}">${esc(text)}${extraHtml}</text>`;
+      return `<text class="${cls}" data-chain="${esc(chainId)}" x="${S(x + 22)}" y="${S(baseY)}" style="fill:${color}">${esc(text)}${extraHtml}</text>`;
     }
     const rows = lines.map((part, i) => (i === 0 ? part : '/' + part));
     const topBaseline = y - 16 - Math.max(0, rows.length - 1) * 28;
@@ -889,10 +1066,15 @@ function render(data) {
     const aliasTxt = aliases.length ? `<tspan class="chip-count" dx="7">· ${esc(aliases.join(' · '))}</tspan>` : '';
     const color = L.chainColorOf(head.hash);
     const chainId = L.chainOf.get(head.hash);
+    const theme = currentTheme();
+    const labelW = textPx(splitName(head.name).filter(Boolean).join('/'), theme.chipFont)
+      + (aliases.length ? 7 + textPx('· ' + aliases.join(' · '), theme.chipCountFont) : 0)
+      + (isCur ? 30 : 0);
     // 分叉时远端尖端可能更靠“新”一侧，名字放到两者之后，避免盖住远端提交
-    const labelT = st && st.inWindow && st.upT != null
+    let labelT = st && st.inWindow && st.upT != null
       ? (isH() ? Math.max(t, st.upT) : Math.min(t, st.upT))
       : t;
+    const plan = labelPlan(lane, labelT, head.hash, labelW);
     const lp = isH() ? { x: labelT, y: p.y } : { x: p.x, y: labelT };
     // 竖版让位：玻璃带顶边会压住名字；尖端有 tag 时也要给 tag 名留出上方空间
     if (!isH()) {
@@ -901,7 +1083,7 @@ function render(data) {
       lp.y -= panelPad || tagPad ? 12 : 0;
     }
     const localCls = ' chip-local' + (isCur ? ' current' : '');
-    chips.push(chipText(lp.x, lp.y, splitName(head.name), color, chainId, localCls, aliasTxt, isCur));
+    chips.push(chipText(lp.x, lp.y, splitName(head.name), color, chainId, localCls, aliasTxt, isCur, plan.lift));
   }
   // 远端视角按远端 tip 分组：origin/main · origin/dev 指向同一个提交时应落在同一点，
   // 不能各自挂到对应本地分支的车道上（否则 origin/dev 会跑到 dev 的红色车道上）。
@@ -912,18 +1094,49 @@ function render(data) {
     if (short === 'dev' || short === 'develop') return 1;
     return 2;
   };
-  const remoteGroups = new Map();
+  // 远端视角：同一尖端上的名字合成一个 chip；相邻尖端的名字如果会连成一片，
+  // 也并到新尖端，用 · 分开，避免看起来像一长串。
+  const byHash = new Map();
   for (const r of data.refs) {
     if (r.kind !== 'remote' || /\/HEAD$/.test(r.name)) continue;
     if (ghostNames.has(r.name)) continue; // 纯远端分支由 chip-ghost 标
     if (!L.laneOf.has(r.hash)) continue;
-    const arr = remoteGroups.get(r.hash) || [];
+    const arr = byHash.get(r.hash) || [];
     arr.push(r.name);
-    remoteGroups.set(r.hash, arr);
+    byHash.set(r.hash, arr);
   }
-  for (const [hash, names] of remoteGroups) {
-    names.sort((a, b) => remoteRank(a) - remoteRank(b) || a.localeCompare(b));
+  const theme = currentTheme();
+  const labelWidth = (names) => {
     const [first, ...rest] = names;
+    let width = textPx(first, theme.chipFont);
+    if (rest.length) width += 7 + textPx('· ' + rest.join(' · '), theme.chipCountFont);
+    return width;
+  };
+  const remoteGroups = [...byHash].map(([hash, names]) => {
+    names.sort((a, b) => remoteRank(a) - remoteRank(b) || a.localeCompare(b));
+    return { hash, names, lane: L.laneOf.get(hash), x: L.pt(hash).x };
+  }).sort((a, b) => a.lane - b.lane || a.x - b.x);
+  const mergedGroups = [];
+  if (isH()) {
+    // 只有横版的名字是左右排开的；竖版名字在尖端上方按时间排，不会连成一串
+    for (const g of remoteGroups) {
+      const prev = mergedGroups[mergedGroups.length - 1];
+      if (prev && prev.lane === g.lane && g.x - prev.x < prev.width + 12) {
+        // 新（右）尖端接在前，旧名字作为后缀
+        prev.names = [...g.names, ...prev.names];
+        prev.hash = g.hash;
+        prev.x = g.x;
+        prev.width = labelWidth(prev.names);
+      } else {
+        mergedGroups.push({ ...g, width: labelWidth(g.names), names: [...g.names] });
+      }
+    }
+  } else {
+    for (const g of remoteGroups) mergedGroups.push({ ...g, width: labelWidth(g.names), names: [...g.names] });
+  }
+  for (const g of mergedGroups) {
+    const [first, ...rest] = g.names;
+    const hash = g.hash;
     const p = L.pt(hash);
     const padY = !isH() && tagByHash.has(hash) ? 12 : 0;
     const color = L.chainColorOf(hash);
@@ -931,11 +1144,16 @@ function render(data) {
     const remoteAlias = rest.length
       ? `<tspan class="chip-count" dx="7">· ${esc(rest.join(' · '))}</tspan>`
       : '';
-    chips.push(chipText(p.x, p.y - padY, splitName(first), color, chainId, ' chip-remote', remoteAlias));
+    const lane = g.lane ?? L.laneOf.get(hash);
+    const plan = labelPlan(lane, L.timeOf.get(hash), hash, g.width);
+    chips.push(chipText(p.x, p.y - padY, splitName(first), color, chainId, ' chip-remote', remoteAlias,
+      false, plan.lift));
   }
   for (const g of L.ghostChains) {
     const padY = !isH() && g.tipHash && tagByHash.has(g.tipHash) ? 12 : 0;
-    chips.push(chipText(g.tipX, g.tipY - padY, splitName(g.name), g.color, g.chain, ' chip-ghost'));
+    const plan = labelPlan(L.laneOfChain.get(g.chain), g.tipT, g.tipHash, textPx(g.name, currentTheme().ghostFont));
+    chips.push(chipText(g.tipX, g.tipY - padY, splitName(g.name), g.color, g.chain, ' chip-ghost',
+      '', false, plan.lift));
   }
   // tag：三角 + 名称
   for (const [hash, names] of tagByHash) {
@@ -975,7 +1193,12 @@ function render(data) {
   }
   $('#chips').innerHTML = chips.join('');
   if (!isH()) fitVerticalChips(L.svgW);
-  else placeHorizontalCones();
+  else {
+    fitHorizontalChips(L.svgW);
+    const expandedW = expandSvgForChips(L.svgW, L.svgH);
+    if (expandedW) L.svgW = lastLayout.svgW = expandedW;
+    placeHorizontalCones();
+  }
 
   const tagsAt = (hash) => (tagByHash.get(hash) || []).join(', ');
   const hits = [];
@@ -1528,7 +1751,14 @@ function setMode(mode) {
     b.setAttribute('aria-pressed', String(on));
   });
   // 两套视角的名字/当前分支标记靠 CSS 显隐，切换后重新量一次
-  if (isH()) requestAnimationFrame(placeHorizontalCones);
+  if (isH()) requestAnimationFrame(() => {
+    fitHorizontalChips(lastLayout ? lastLayout.svgW : 0);
+    if (lastLayout) {
+      const expandedW = expandSvgForChips(lastLayout.svgW, lastLayout.svgH);
+      if (expandedW) lastLayout.svgW = expandedW;
+    }
+    placeHorizontalCones();
+  });
   else if (lastLayout) requestAnimationFrame(() => fitVerticalChips(lastLayout.svgW));
 }
 

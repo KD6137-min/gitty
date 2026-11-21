@@ -7,6 +7,7 @@
   --muted: #8E8A80;
   --red: #FF6B55;
   --hair: rgba(237, 233, 222, .12);
+  --font-mono: 'JetBrains Mono', 'JetBrainsMono Nerd Font', 'JetBrainsMonoNL Nerd Font', ui-monospace, 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', monospace;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -41,7 +42,7 @@ html.tauri-linux[data-orient="v"][data-v-edge="right"] .radar {
 }
 body {
   margin: 0; min-width: 640px; background: #C6C2B8; color: var(--ink);
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', 'Microsoft YaHei', monospace;
+  font-family: var(--font-mono);
   display: flex; flex-direction: column; justify-content: flex-end;
 }
 
@@ -90,18 +91,18 @@ html[data-orient="h"] .repo-list { max-height: 110px; }
 .repo-menu-title { padding: 2px 8px 6px; font-size: 10px; letter-spacing: .1em; color: var(--muted); }
 .repo-list { max-height: 240px; overflow: auto; }
 .repo-list .repo-menu-title { padding: 8px; }
-.repo-item { display: block; width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: 500 12px ui-monospace, Consolas, monospace; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.repo-item { display: block; width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: 500 12px var(--font-mono); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .repo-item:hover { background: rgba(255, 255, 255, .08); }
 .repo-item.current { background: rgba(255, 255, 255, .06); }
 .repo-item.current::after { content: '●'; margin-left: 8px; font-size: 8px; color: var(--red); }
 .repo-menu-input { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 8px 4px 2px; border-top: 1px solid var(--hair); }
-.repo-path { flex: 1 1 auto; min-width: 0; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--hair); border-radius: 6px; background: rgba(255, 255, 255, .06); color: var(--ink); font: 12px ui-monospace, Consolas, monospace; outline: none; }
+.repo-path { flex: 1 1 auto; min-width: 0; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--hair); border-radius: 6px; background: rgba(255, 255, 255, .06); color: var(--ink); font: 12px var(--font-mono); outline: none; }
 .repo-path::placeholder { color: #7C776C; }
-.repo-browse { flex: none; padding: 7px 10px; border: 1px solid var(--hair); border-radius: 6px; background: rgba(255, 255, 255, .08); color: var(--ink); font: 600 12px ui-monospace, Consolas, monospace; cursor: pointer; white-space: nowrap; }
+.repo-browse { flex: none; padding: 7px 10px; border: 1px solid var(--hair); border-radius: 6px; background: rgba(255, 255, 255, .08); color: var(--ink); font: 600 12px var(--font-mono); cursor: pointer; white-space: nowrap; }
 .repo-browse:hover { background: rgba(255, 255, 255, .15); }
 
 /* 工具按钮：FETCH / AUTO */
-.tool-btn { flex: none; padding: 5px 9px; border: 1px solid var(--hair); border-radius: 999px; background: rgba(255, 255, 255, .06); color: #C5C1B6; font: 600 10px ui-monospace, Consolas, monospace; letter-spacing: .08em; cursor: pointer; }
+.tool-btn { flex: none; padding: 5px 9px; border: 1px solid var(--hair); border-radius: 999px; background: rgba(255, 255, 255, .06); color: #C5C1B6; font: 600 10px var(--font-mono); letter-spacing: .08em; cursor: pointer; }
 .tool-btn:hover { background: rgba(255, 255, 255, .12); }
 .tool-btn.on { background: var(--ink); color: #141412; }
 .tool-btn.busy { opacity: .5; pointer-events: none; }
@@ -113,7 +114,7 @@ html[data-orient="h"] .fetch-group #auto { border-radius: 3px 999px 999px 3px; }
 html[data-orient="h"] .fetch-group #fetch,
 html[data-orient="h"] .fetch-group #auto { width: 60px; height: 100%; padding: 0; display: flex; align-items: center; justify-content: center; text-align: center; white-space: nowrap; }
 /* 工作区状态：已暂存 / 未暂存 / 未跟踪 */
-.wt { flex: none; display: flex; align-items: center; gap: 7px; padding: 3px 9px; border: 1px solid var(--hair); border-radius: 999px; background: rgba(255, 255, 255, .06); font: 600 11px ui-monospace, Consolas, monospace; color: var(--ink); white-space: nowrap; }
+.wt { flex: none; display: flex; align-items: center; gap: 7px; padding: 3px 9px; border: 1px solid var(--hair); border-radius: 999px; background: rgba(255, 255, 255, .06); font: 600 11px var(--font-mono); color: var(--ink); white-space: nowrap; }
 .wt .s { color: #6D9BFF; }
 .wt .u { color: #F5C542; }
 .wt .n { color: #FF6B55; }
@@ -169,7 +170,7 @@ html[data-orient="v"] .repo-menu { left: auto; right: 0; width: min(280px, calc(
 
 /* 快捷键提示：路径栏右侧 */
 .shortcuts { flex: none; display: flex; align-items: center; gap: 6px; color: #C5C1B6; font-size: 13px; white-space: nowrap; transition: opacity .3s ease; }
-.shortcuts kbd { font: 700 12px ui-monospace, Consolas, monospace; color: var(--ink); background: rgba(255, 255, 255, .12); border: 1px solid rgba(237, 233, 222, .28); border-radius: 5px; padding: 2px 7px; }
+.shortcuts kbd { font: 700 12px var(--font-mono); color: var(--ink); background: rgba(255, 255, 255, .12); border: 1px solid rgba(237, 233, 222, .28); border-radius: 5px; padding: 2px 7px; }
 .shortcuts span { margin-right: 8px; }
 
 /* 新提交提示：与整体一致的玻璃胶囊，占位于右侧控件之间，不会盖住按钮 */
@@ -313,33 +314,33 @@ html[data-mode="remote"] .front-remote .remote-line { stroke-width: 2.4; stroke-
 /* rebase / cherry-pick 副本的虚线注释 */
 .rebase-links { pointer-events: none; transition: opacity .5s ease, filter .5s ease; }
 .rebase-link { fill: none; stroke: rgba(237, 233, 222, .38); stroke-width: 1; stroke-dasharray: 2 5; }
-.rebase-label { font: 500 10px ui-monospace, Consolas, monospace; fill: var(--muted); letter-spacing: .06em; paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 3px; stroke-linejoin: round; }
+.rebase-label { font: 500 10px var(--font-mono); fill: var(--muted); letter-spacing: .06em; paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 3px; stroke-linejoin: round; }
 html[data-mode="remote"] .rebase-links { opacity: .35; filter: url(#gitty-blur-soft); }
 
 /* 名字：不参与模糊 */
 .chips { pointer-events: none; }
-.chip { pointer-events: auto; cursor: pointer; font: 600 19px 'Space Grotesk', 'Segoe UI', system-ui, sans-serif; fill: var(--ink); paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 4px; stroke-linejoin: round; }
+.chip { pointer-events: auto; cursor: pointer; font-family: var(--font-mono); font-size: 19px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 4px; stroke-linejoin: round; }
 .chip.current { font-weight: 700; }
 /* 当前分支锥形标记：竖版上半部保持菱形、下半部拉长；横版旋转后右侧不变、左侧拉长 */
 .chip-cone { pointer-events: auto; cursor: pointer; }
 /* 竖版：水平两行的分支名 */
 .chip-v { font-size: 19px; stroke-width: 4px; }
 .chip-v .chip-count { font-size: 14px; }
-.chip-count { font: 500 14px ui-monospace, Consolas, monospace; fill: var(--muted); }
+.chip-count { font: 500 14px var(--font-mono); fill: var(--muted); }
 .chip-remote { display: none; }
 .chip-remote.muted { opacity: .45; }
 html[data-mode="remote"] .chip-local { display: none; }
 html[data-mode="remote"] .chip-remote { display: inline; }
 /* 纯远端分支名：本地模式不显示，切到远端才出现 */
 .merge-label { font-size: 13px; }
-.chip-ghost { display: none; font: 500 15px ui-monospace, Consolas, monospace; fill: var(--muted); opacity: .65; }
+.chip-ghost { display: none; font: 500 15px var(--font-mono); fill: var(--muted); opacity: .65; }
 html[data-mode="remote"] .chip-ghost { display: inline; opacity: 1; }
 
 
 /* 悬停提示 */
 /* tag 标记：指向提交的三角 + 标签名，深色描边做光环 */
 .tag-mark { stroke: rgba(20, 20, 18, .9); stroke-width: 2.5; paint-order: stroke; stroke-linejoin: round; opacity: .95; }
-.tag-name { font: 500 12px ui-monospace, Consolas, monospace; fill: var(--ink); paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 3px; stroke-linejoin: round; }
+.tag-name { font: 500 12px var(--font-mono); fill: var(--ink); paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 3px; stroke-linejoin: round; }
 
 /* 提交详情卡（双击提交点） */
 #detail { position: fixed; z-index: 21; width: 380px; max-height: 60vh; overflow: auto; padding: 14px 16px; background: var(--ink); color: #141412; font-size: 13px; line-height: 1.5; box-shadow: 6px 6px 0 var(--red); will-change: transform; }
