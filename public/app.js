@@ -251,6 +251,19 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     .sort((a, b) => a.name.localeCompare(b.name));
   const tailH = h ? Math.max(TAIL_H, Math.ceil(chipTailPx(locals, remotes, current))) : TAIL_H;
 
+  // 本地 ref 真正可达的所有提交（沿所有父节点，不只 first-parent）。
+  // 远端同名分支已经被 merge 进本地时，它的提交仍然属于本地历史，应该有实心点。
+  const localReach = new Set();
+  {
+    const stack = locals.map((r) => r.hash);
+    while (stack.length) {
+      const h = stack.pop();
+      if (localReach.has(h) || !inWin.has(h)) continue;
+      localReach.add(h);
+      for (const p of byHash.get(h).parents) stack.push(p);
+    }
+  }
+
   // 链认领
   const chainOf = new Map();
   const chainById = new Map();
@@ -277,8 +290,14 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   const remotesLocal = remotes.filter(remoteHasLocal).sort((a, b) => tipTime(a) - tipTime(b));
   const remotesGhost = remotes.filter((r) => !remoteHasLocal(r)).sort((a, b) => tipTime(a) - tipTime(b));
   for (const head of remotesLocal) {
-    if (chainOf.has(head.hash)) continue;
-    claim(head.hash, 'h:' + head.name, null);
+    if (chainOf.has(head.hash) || localReach.has(head.hash)) continue;
+    // 只认领远端领先、且尚未进入本地历史的 first-parent 前缀；
+    // 已经能从本地 ref 走到的提交留给下面的普通链认领。
+    let cur = head.hash, guard = 0;
+    while (cur && inWin.has(cur) && !chainOf.has(cur) && !localReach.has(cur) && guard++ < 4000) {
+      chainOf.set(cur, 'h:' + head.name);
+      cur = byHash.get(cur).parents[0];
+    }
   }
   for (const head of remotesGhost) {
     if (chainOf.has(head.hash)) continue;
@@ -307,7 +326,8 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   if (foldMerged) {
     const keep = (commit) => {
       const ch = chainById.get(chainOf.get(commit.hash));
-      return !!(ch && ch.name);
+      // 有 ref 的链，或能从本地 ref 走到的提交（如被 merge 进来的远端历史）都保留
+      return !!(ch && ch.name) || localReach.has(commit.hash);
     };
     commits = commits.filter(keep);
     byHash = new Map(commits.map((c) => [c.hash, c]));
