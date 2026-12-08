@@ -783,14 +783,12 @@ function fitHorizontalChips(svgW) {
   }
 }
 
-// Only draw at the actual branch tip, never at a displaced label. The
-// right-pointing isosceles triangle fits inside an r=8 remote ring; a
-// smaller one preserves the diamond silhouette if the tip is a merge.
-function placeRefTipTriangles() {
+// Keep only the short tick at the actual branch tip, not a label leader.
+function placeRefTicks() {
   const chips = $('#chips');
   if (!chips || !lastLayout) return;
-  chips.querySelectorAll('.ref-tip-triangle').forEach(el => el.remove());
-  const drawn = new Set(), triangles = [];
+  chips.querySelectorAll('.ref-tip').forEach(el => el.remove());
+  const drawn = new Set(), ticks = [];
   for (const label of chips.querySelectorAll('text.chip[data-hash]')) {
     const hash = label.dataset.hash;
     if (!hash || drawn.has(hash) || !label.getBoundingClientRect().width) continue;
@@ -798,16 +796,13 @@ function placeRefTipTriangles() {
       : lastLayout.remoteRings.find(r => r.hash === hash);
     if (!tip) continue;
     drawn.add(hash);
-    const merge = lastLayout.commits.find(c => c.hash === hash)?.parents?.length > 1;
-    const radius = merge ? 3.3 : 6.5, half = radius / 2, height = radius * Math.sqrt(3) / 2;
-    const d = `M ${S(tip.x + radius)} ${S(tip.y)} L ${S(tip.x - half)} ${S(tip.y - height)} L ${S(tip.x - half)} ${S(tip.y + height)} Z`;
-    const solid = lastLayout.localReach.has(hash);
-    triangles.push(`<path class="ref-tip-triangle${dim(label.dataset.chain)}" data-hash="${esc(hash)}" data-tip-x="${S(tip.x)}" data-tip-y="${S(tip.y)}" d="${d}" style="stroke:${label.style.fill};fill:${solid ? 'var(--bg)' : label.style.fill}"/>`);
+    const d = isH() ? `M ${S(tip.x)} ${S(tip.y - 6)} V ${S(tip.y + 6)}`
+      : `M ${S(tip.x - 6)} ${S(tip.y)} H ${S(tip.x + 6)}`;
+    ticks.push(`<path class="ref-tip${dim(label.dataset.chain)}" data-hash="${esc(hash)}" data-tip-x="${S(tip.x)}" data-tip-y="${S(tip.y)}" d="${d}" style="stroke:${label.style.fill}"/>`);
   }
-  chips.insertAdjacentHTML('afterbegin', triangles.join(''));
+  chips.insertAdjacentHTML('afterbegin', ticks.join(''));
 }
 
-// 避免最后一个名字被画布裁掉。只加尾部空白，不改任何坐标。
 function expandSvgForChips(svgW, svgH) {
   const svg = $('#canvas');
   if (!svg) return 0;
@@ -1197,7 +1192,7 @@ function render(data) {
     placeHorizontalCones();
   }
 
-  placeRefTipTriangles();
+  placeRefTicks();
 
   const tagsAt = (hash) => (tagByHash.get(hash) || []).join(', ');
   const hits = [];
@@ -1794,9 +1789,9 @@ function setMode(mode) {
       if (expandedW) lastLayout.svgW = expandedW;
     }
     placeHorizontalCones();
-    placeRefTipTriangles();
+    placeRefTicks();
   });
-  else if (lastLayout) requestAnimationFrame(() => { fitVerticalChips(lastLayout.svgW); placeRefTipTriangles(); });
+  else if (lastLayout) requestAnimationFrame(() => { fitVerticalChips(lastLayout.svgW); placeRefTicks(); });
 }
 
 function syncStyleButton() {

@@ -64,17 +64,13 @@ try{
     if([0x2191,0x2193].some(code=>clone.textContent.includes(String.fromCodePoint(code)))||clone.textContent.includes(String.fromCodePoint(0x5df2,0x540c,0x6b65)))errors.push('visible sync suffix '+hash);
    }
    const visible = new Set(labels.map(l=>l.dataset.hash).filter(Boolean));
-   const triangles = [...document.querySelectorAll('#chips .ref-tip-triangle')];
-   if(triangles.length !== visible.size)errors.push('triangle count must match visible ref tips');
-   for(const triangle of triangles){
-     const point = pos.get(triangle.dataset.hash);
-     const vertices=(triangle.getAttribute('d').match(/-?\d+(?:\.\d+)?/g)||[]).map(Number);
-     if(!point||!visible.has(triangle.dataset.hash)||vertices.length!==6){errors.push('invalid triangle tip '+triangle.dataset.hash);continue;}
-     const [apexX,apexY,leftX,upperY,lowerX,lowerY]=vertices;
-     const radius=commits.get(triangle.dataset.hash)?.parents.length>1?3.3:6.5;
-     if(Math.abs(apexX-point.x-radius)>.15||Math.abs(apexY-point.y)>.15||
-        Math.abs(leftX-lowerX)>.1||leftX>=point.x||Math.abs(upperY+lowerY-2*point.y)>.15||
-        [0,2,4].some((i)=>Math.hypot(vertices[i]-point.x,vertices[i+1]-point.y)>radius+.15))errors.push('triangle must point right and fit node '+triangle.dataset.hash);
+   const ticks = [...document.querySelectorAll('#chips .ref-tip')];
+   if(ticks.length !== visible.size)errors.push('tick count must match visible ref tips');
+   for(const tick of ticks){
+     const point = pos.get(tick.dataset.hash), a = tick.getPointAtLength(0), b = tick.getPointAtLength(tick.getTotalLength());
+     if(!point || !visible.has(tick.dataset.hash) || Math.hypot((a.x+b.x)/2-point.x,(a.y+b.y)/2-point.y)>.15)errors.push('tick not at real tip '+tick.dataset.hash);
+     const horizontal = document.documentElement.dataset.orient !== 'v';
+     if(Math.abs(tick.getTotalLength()-12)>.15 || (horizontal?Math.abs(a.x-b.x):Math.abs(a.y-b.y))>.15)errors.push('wrong tick geometry');
    }
    if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-hash'))errors.push('unwanted label decoration');
    return {errors,edges:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.length};

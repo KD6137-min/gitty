@@ -361,8 +361,8 @@ html[data-mode="remote"] .chip-ghost { display: inline; opacity: 1; }
 
 @media (max-width: 720px) { body { min-width: 0; } html[data-orient="h"] .repo { display: none; } }
 
-/* Right-facing triangle at the actual tip; no leader to the label. */
-.ref-tip-triangle { stroke-width: 1; stroke-linejoin: round; pointer-events: none; }
+/* Short mark at the actual tip; no label leader. Merge commits remain diamonds. */
+.ref-tip { fill: none; stroke-width: 2; pointer-events: none; }
 
 /* Shape communicates merge topology; "共" communicates shared active paths. */
 .merge-node { stroke-width: 1.6; stroke-linejoin: round; }

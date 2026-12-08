@@ -1,6 +1,6 @@
 {
   "name": "gitty",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "private": true,
   "description": "A quiet, Bauhaus-style Git branch radar",
   "scripts": {
