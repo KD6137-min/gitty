@@ -12,7 +12,7 @@ const git=(...a)=>execFileSync(findGit(),['-C',repo,...a],{windowsHide:true,enco
 const config=resolve(repo,git('rev-parse','--git-path','config'));
 const before={config:readFileSync(config),status:git('status','--porcelain=v1'),head:git('symbolic-ref','HEAD')};
 execFileSync('powershell.exe',['-NoProfile','-Command','if (Get-Process gitty -ErrorAction SilentlyContinue) { exit 1 }'],{windowsHide:true,stdio:'ignore'});
-const out=resolve('artifacts/windows-1.2.8');mkdirSync(out,{recursive:true});
+const out=resolve('artifacts/windows-1.2.9');mkdirSync(out,{recursive:true});
 const port=await new Promise(r=>{const s=createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});});
 const app=spawn(join(process.env.LOCALAPPDATA,'Gitty/gitty.exe'),[],{windowsHide:true,stdio:'ignore',env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${port}`}});
 let browser;
@@ -58,7 +58,9 @@ try{
      if(Math.abs(tick.getTotalLength()-12)>.15 || (horizontal?Math.abs(a.x-b.x):Math.abs(a.y-b.y))>.15)errors.push('wrong tick geometry');
    }
    if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-hash'))errors.push('unwanted label decoration');
-   return {errors,edgeCount:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.map(e=>({hash:e.dataset.hash,text:(()=>{const c=e.cloneNode(true);c.querySelectorAll('title').forEach(t=>t.remove());return c.textContent;})()}))};
+   const scroll=document.querySelector('#scroll'),lanes=new Set([...points.values()].map(p=>p.y.toFixed(1))).size;
+   if(document.documentElement.dataset.orient==='h' && (lanes-1)*24 <= scroll.clientHeight-88 && scroll.scrollHeight>scroll.clientHeight+1)errors.push('avoidable vertical scroll');
+   return {errors,viewportH:scroll.clientHeight,svgH:scroll.scrollHeight,lanes,edgeCount:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.map(e=>({hash:e.dataset.hash,text:(()=>{const c=e.cloneNode(true);c.querySelectorAll('title').forEach(t=>t.remove());return c.textContent;})()}))};
   });
   assert.deepEqual(result.errors,[]);const ref=mode==='local'?local:remote;
   assert.ok(result.labels.some(l=>l.hash===ref.hash&&l.text.includes(ref.name)&&!l.text.includes(ref.hash.slice(0,7))));

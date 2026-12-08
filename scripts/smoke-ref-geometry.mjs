@@ -73,13 +73,14 @@ try{
      if(Math.abs(tick.getTotalLength()-12)>.15 || (horizontal?Math.abs(a.x-b.x):Math.abs(a.y-b.y))>.15)errors.push('wrong tick geometry');
    }
    if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-hash'))errors.push('unwanted label decoration');
-   return {errors,edges:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.length};
+   return {errors,edges:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.length,lanes:Math.max(...L.laneOfChain.values())+1,laneSize:L.laneSize,viewportH:L.viewportH,svgH:L.svgH};
  });
  const results=[];
  for(const orient of ['h','v'])for(const fold of [false,true])for(const mode of ['local','remote']){
    await page.setViewportSize(orient==='h'?{width:2560,height:315}:{width:420,height:1000});
    await page.evaluate(({orient,fold,mode})=>{window.__geometry.setOrientation(orient);window.__geometry.setFold(fold);window.__geometry.setMode(mode);},{orient,fold,mode});await delay(100);
    const result=await verify();assert.deepEqual(result.errors,[],JSON.stringify({orient,fold,mode}));results.push({orient,fold,mode,...result});
+   if(orient==='h' && result.lanes>1 && (result.lanes-1)*24 <= result.viewportH-88) assert.ok(result.svgH <= result.viewportH+.1, 'avoidable vertical scroll '+JSON.stringify(result));
    if(orient==='h'&&!fold)await page.screenshot({path:join(out,`actual-${mode}.png`)});
  }
  // Merge second parent is published via a different remote; remote tips share

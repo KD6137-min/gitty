@@ -38,7 +38,7 @@ try {
   });
   let size = await measured();
   assert.deepEqual(size.measured, size.actual, 'first visible frame must measure the real graph, not the hidden 200px fallback');
-  if (size.lanes > 1) assert.ok(size.laneSize >= 32, 'horizontal lanes must remain readable');
+  if (size.lanes > 1) assert.ok(size.laneSize >= 24, 'horizontal lanes must remain readable');
   // A header-only size change does not emit a window resize. Polling must still
   // invalidate the graph cache on dimensions, while unchanged frames stay put.
   await page.locator('header').evaluate(el => el.style.height = '68px');
@@ -64,9 +64,14 @@ try {
       refs.push({ name: 'feature/' + i, hash: 'commit' + i, kind: 'local' });
     }
     const L = window.__smoke.layout({ commits, refs, tags: [] }, 1600, 266, false);
-    return { laneSize: L.laneSize, lanes: Math.max(...L.laneOfChain.values()) + 1, height: L.svgH };
+    const lanes = Math.max(...L.laneOfChain.values()) + 1;
+    const compactHeight = 88 + (lanes - 1) * 25;
+    const compact = window.__smoke.layout({ commits, refs, tags: [] }, 1600, compactHeight, false);
+    return { laneSize: L.laneSize, lanes, height: L.svgH, compactHeight, compactSvgH: compact.svgH, compactLaneSize: compact.laneSize };
   });
-  assert.ok(dense.lanes > 8); assert.ok(dense.laneSize >= 32); assert.ok(dense.height > 266);
+  assert.ok(dense.lanes > 8); assert.ok(dense.laneSize >= 24); assert.ok(dense.height > 266);
+  assert.ok(Math.abs(dense.compactSvgH - dense.compactHeight) < .1, 'lanes that fit at 25px must not scroll vertically');
+  assert.ok(Math.abs(dense.compactLaneSize - 25) < .1, 'compact layout should use the available row spacing');
 
   await page.screenshot({ path: join(output, 'windows-horizontal-dark.png') });
   // Identical polling must preserve the SVG node identity (no periodic flicker).

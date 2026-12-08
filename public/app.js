@@ -53,7 +53,7 @@ const MARGIN_LANE = 44;    // 车道轴两端留白（横：上下；竖：左�
 const TAIL_H = 240;        // 横版右侧名字预留
 const TAIL_TOP = 150;      // 竖版顶部（旋转名字）预留
 const TAIL_BOTTOM = 60;    // 竖版底部预留
-const ROW_MIN = 32, ROW_MAX = 60;   // 横版行高
+const ROW_MIN = 24, ROW_MAX = 60;   // 横版行高
 const COL_MIN = 28, COL_MAX = 80;   // 竖版列宽
 const TIME_MIN = 44, TIME_MAX = 130; // 时间轴间距
 const PAD_NEWER_H = 240, PAD_OLDER_H = 140;  // 横版装箱预留（右/左）
