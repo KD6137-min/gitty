@@ -771,6 +771,26 @@ function fitHorizontalChips(svgW) {
   }
 }
 
+// Keep only the short tick at the actual branch tip, not a label leader.
+function placeRefTicks() {
+  const chips = $('#chips');
+  if (!chips || !lastLayout) return;
+  chips.querySelectorAll('.ref-tip').forEach(el => el.remove());
+  const drawn = new Set(), ticks = [];
+  for (const label of chips.querySelectorAll('text.chip[data-hash]')) {
+    const hash = label.dataset.hash;
+    if (!hash || drawn.has(hash) || !label.getBoundingClientRect().width) continue;
+    const tip = lastLayout.laneOf.has(hash) ? lastLayout.pt(hash)
+      : lastLayout.remoteRings.find(r => r.hash === hash);
+    if (!tip) continue;
+    drawn.add(hash);
+    const d = isH() ? `M ${S(tip.x)} ${S(tip.y - 6)} V ${S(tip.y + 6)}`
+      : `M ${S(tip.x - 6)} ${S(tip.y)} H ${S(tip.x + 6)}`;
+    ticks.push(`<path class="ref-tip${dim(label.dataset.chain)}" data-hash="${esc(hash)}" data-tip-x="${S(tip.x)}" data-tip-y="${S(tip.y)}" d="${d}" style="stroke:${label.style.fill}"/>`);
+  }
+  chips.insertAdjacentHTML('afterbegin', ticks.join(''));
+}
+
 // 合并后的远端名字可能比右侧预留（TAIL_H）更宽；按实际渲染宽度把 SVG 向右扩一点，
 // 避免最后一个名字被画布裁掉。只加尾部空白，不改任何坐标。
 function expandSvgForChips(svgW, svgH) {
@@ -1159,6 +1179,7 @@ function render(data) {
     placeHorizontalCones();
   }
 
+  placeRefTicks();
 
   const tagsAt = (hash) => (tagByHash.get(hash) || []).join(', ');
   const hits = [];
@@ -1747,8 +1768,9 @@ function setMode(mode) {
       if (expandedW) lastLayout.svgW = expandedW;
     }
     placeHorizontalCones();
+    placeRefTicks();
   });
-  else if (lastLayout) requestAnimationFrame(() => fitVerticalChips(lastLayout.svgW));
+  else if (lastLayout) requestAnimationFrame(() => { fitVerticalChips(lastLayout.svgW); placeRefTicks(); });
 }
 
 function syncStyleButton() {

@@ -44,7 +44,16 @@ try{
     if(!label.querySelector('title')?.textContent.includes(hash))errors.push('missing tooltip hash '+hash);
     if(clone.querySelector('.ref-hash'))errors.push('visible hash '+hash);
    }
-   if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-tip,#chips .ref-hash'))errors.push('unwanted label decoration');
+   const visible = new Set(labels.map(l=>l.dataset.hash).filter(Boolean));
+   const ticks = [...document.querySelectorAll('#chips .ref-tip')];
+   if(ticks.length !== visible.size)errors.push('tick count must match visible ref tips');
+   for(const tick of ticks){
+     const point = pos.get(tick.dataset.hash), a = tick.getPointAtLength(0), b = tick.getPointAtLength(tick.getTotalLength());
+     if(!point || !visible.has(tick.dataset.hash) || Math.hypot((a.x+b.x)/2-point.x,(a.y+b.y)/2-point.y)>.15)errors.push('tick not at real tip '+tick.dataset.hash);
+     const horizontal = document.documentElement.dataset.orient !== 'v';
+     if(Math.abs(tick.getTotalLength()-12)>.15 || (horizontal?Math.abs(a.x-b.x):Math.abs(a.y-b.y))>.15)errors.push('wrong tick geometry');
+   }
+   if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-hash'))errors.push('unwanted label decoration');
    return {errors,edges:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.length};
  });
  const results=[];

@@ -360,3 +360,6 @@ html[data-mode="remote"] .chip-ghost { display: inline; opacity: 1; }
 #tip em { display: block; color: #7A766C; font-style: normal; margin-top: 3px; }
 
 @media (max-width: 720px) { body { min-width: 0; } html[data-orient="h"] .repo { display: none; } }
+
+/* Actual branch-tip tick; no leader to the label. */
+.ref-tip { fill: none; stroke-width: 2; pointer-events: none; }
