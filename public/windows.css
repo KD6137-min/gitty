@@ -1,0 +1,36 @@
+﻿/* Native Windows rules stay active when switching between the two themes. */
+html.tauri-windows { --dock-border: 1px; }
+html.tauri-windows[data-style="bauhaus"] { --dock-border: 3px; }
+html.tauri-windows .radar { border-radius: 0; }
+html.tauri-windows[data-orient="h"][data-h-edge="top"] .radar {
+  border-top: 0; border-bottom: var(--dock-border) solid var(--hair);
+}
+html.tauri-windows[data-orient="v"][data-v-edge="right"] .radar {
+  border-right: 0; border-left: var(--dock-border) solid var(--hair);
+}
+html.tauri-windows[data-orient="v"]:not([data-v-edge="right"]) .resize-e,
+html.tauri-windows[data-orient="v"][data-v-edge="right"] .resize-w { display: block; }
+html.tauri-windows .resize-e:hover, html.tauri-windows .resize-w:hover { background: var(--hair); }
+.empty-hint { overflow-wrap: anywhere; }
+
+/* Keep crowded lanes readable and make their overflow discoverable. Reserve
+   the gutter up front so adding a scrollbar does not invalidate the layout. */
+html.tauri-windows[data-orient="h"] .scroll {
+  scrollbar-width: auto;
+  scrollbar-gutter: stable;
+}
+html.tauri-windows[data-orient="h"] .scroll::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 0;
+}
+html.tauri-windows[data-orient="h"] .scroll::-webkit-scrollbar-track { background: transparent; }
+html.tauri-windows[data-orient="h"] .scroll::-webkit-scrollbar-thumb {
+  background: var(--muted);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 8px;
+}
+
+.remote-status { font: 11px var(--font-mono); color: var(--muted); white-space: nowrap; cursor: help; }
+.remote-status[data-state="error"] { color: var(--red); }

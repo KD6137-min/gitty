@@ -19,3 +19,8 @@ src-tauri/binaries/
 
 # 旧版本备份
 .backup-*/
+
+# Local Windows toolchain, reference releases and deliverables
+.tools/
+downloads/
+artifacts/

@@ -1,0 +1,83 @@
+﻿// Read-only geometry regression: uses Git history but never fetches or writes to the repository.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
+import {resolve,join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {chromium} from '../.tools/browser/node_modules/playwright/index.mjs';
+const root=resolve('.'),out=resolve('artifacts/ref-geometry');mkdirSync(out,{recursive:true});
+const repo=process.argv.find(a=>a.startsWith('--repo='))?.slice(7)||root;
+const server=spawn(process.execPath,['server.mjs',`--repo=${repo}`],{cwd:root,windowsHide:true,env:{...process.env,PORT:'0',GITTY_DATA_DIR:out,GITTY_READY_FILE:'',GITTY_PARENT_PID:String(process.pid)}});
+let browser;
+try{
+ const url=await new Promise((res,rej)=>{const timer=setTimeout(()=>rej(Error('startup timeout')),15000);server.stdout.on('data',b=>{const m=String(b).match(/http:\/\/127\.0\.0\.1:\d+/);if(m){clearTimeout(timer);res(m[0]);}});server.once('error',rej);});
+ browser=await chromium.launch({channel:'msedge',headless:true});
+ const page=await browser.newPage({viewport:{width:2560,height:315}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));
+ await page.addInitScript(()=>{localStorage.setItem('gitty-auto-fetch','0');document.addEventListener('DOMContentLoaded',()=>document.documentElement.classList.add('tauri','tauri-windows'));});
+ await page.route('**/app.js',r=>r.fulfill({contentType:'text/javascript',body:readFileSync('public/app.js','utf8')+'\nwindow.__geometry={render,layout,setMode,setOrientation,setFold,data:()=>lastData,L:()=>lastLayout};'}));
+ await page.route('**/api/fetch',()=>{throw Error('geometry test must not fetch');});
+ await page.goto(url);await page.waitForFunction(()=>window.__geometry?.data()?.ok);
+ const actual=await page.evaluate(()=>structuredClone(window.__geometry.data()));
+ await page.route('**/api/graph',r=>r.fulfill({json:actual}));
+ const verify=async()=>page.evaluate(()=>{
+   const L=window.__geometry.L(),errors=[];const pos=new Map([...L.nodes,...L.remoteRings].map(n=>[n.hash,n]));
+   const commits=new Map(L.commits.map(c=>[c.hash,c]));
+   for(const id of ['frontEdges','frontRemote']){
+     const edges=[...document.querySelectorAll(`#${id} [data-parent]`)];
+     const keys=new Set();
+     for(const e of edges){
+       const a=pos.get(e.dataset.parent),b=pos.get(e.dataset.child),key=e.dataset.parent+'>'+e.dataset.child;
+       if(keys.has(key))errors.push('duplicate '+id+' '+key);keys.add(key);
+       if(!commits.get(e.dataset.child)?.parents.includes(e.dataset.parent))errors.push('not a Git edge '+key);
+       if(!a||!b){if(!e.classList.contains('stub'))errors.push('missing endpoint '+key);continue;}
+       const start=e.getPointAtLength(0),end=e.getPointAtLength(e.getTotalLength());
+       if(Math.hypot(start.x-a.x,start.y-a.y)>.15||Math.hypot(end.x-b.x,end.y-b.y)>.15)errors.push('misplaced endpoint '+key);
+     }
+     const eligible=id==='frontEdges'?L.localReach:L.remoteReach;
+     for(const c of L.commits){if(!eligible.has(c.hash)||!pos.has(c.hash))continue;for(const p of c.parents){if(pos.has(p)&&!keys.has(p+'>'+c.hash))errors.push('missing edge '+id+' '+p+'>'+c.hash);}}
+     if(document.querySelector(`#${id} polyline`))errors.push('projected polyline still present');
+   }
+   const labels=[...document.querySelectorAll('#chips text.chip[data-hash]')].filter(e=>e.getBoundingClientRect().width);
+   for(const label of labels){
+    const hash=label.dataset.hash;if(!hash)continue;
+    const clone=label.cloneNode(true);clone.querySelectorAll('title').forEach(e=>e.remove());
+    if(!label.querySelector('title')?.textContent.includes(hash))errors.push('missing tooltip hash '+hash);
+    if(clone.querySelector('.ref-hash'))errors.push('visible hash '+hash);
+   }
+   if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-tip,#chips .ref-hash'))errors.push('unwanted label decoration');
+   return {errors,edges:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.length};
+ });
+ const results=[];
+ for(const orient of ['h','v'])for(const fold of [false,true])for(const mode of ['local','remote']){
+   await page.setViewportSize(orient==='h'?{width:2560,height:315}:{width:420,height:1000});
+   await page.evaluate(({orient,fold,mode})=>{window.__geometry.setOrientation(orient);window.__geometry.setFold(fold);window.__geometry.setMode(mode);},{orient,fold,mode});await delay(100);
+   const result=await verify();assert.deepEqual(result.errors,[],JSON.stringify({orient,fold,mode}));results.push({orient,fold,mode,...result});
+   if(orient==='h'&&!fold)await page.screenshot({path:join(out,`actual-${mode}.png`)});
+ }
+ // Merge second parent is published via a different remote; remote tips share
+ // ancestry but must never project that ancestry onto each other's lanes.
+ const fixture={ok:true,repo:'geometry-fixture',tags:[],status:{},commits:[
+   {hash:'remote-tip',parents:['remote-merge'],time:9},{hash:'remote-merge',parents:['remote-topic','merge'],time:8},
+   {hash:'remote-topic',parents:['topic'],time:7},{hash:'merge',parents:['dev-tip','topic'],time:6},
+   {hash:'topic',parents:['dev-tip'],time:5},{hash:'dev-tip',parents:['upstream-dev','side'],time:4},
+   {hash:'side',parents:['base'],time:3},{hash:'upstream-dev',parents:['base'],time:2},{hash:'base',parents:[],time:1}],
+ refs:[{name:'dev',hash:'dev-tip',kind:'local',upstream:'origin/dev',ahead:2,behind:0},
+ {name:'topic/long-name',hash:'topic',kind:'local',upstream:'origin/topic/long-name',ahead:0,behind:1},
+ {name:'grading',hash:'merge',kind:'local',upstream:'origin/grading',ahead:0,behind:3},
+ {name:'origin/dev',hash:'upstream-dev',kind:'remote'},
+ {name:'origin/topic/long-name',hash:'remote-topic',kind:'remote'},{name:'origin/grading',hash:'remote-tip',kind:'remote'}]};
+ await page.unroute('**/api/graph');await page.route('**/api/graph',r=>r.fulfill({json:fixture}));
+ for(const orient of ['h','v'])for(const mode of ['local','remote']){
+   await page.evaluate(({fixture,orient,mode})=>{window.__geometry.render(fixture);window.__geometry.setOrientation(orient);window.__geometry.setMode(mode);},{fixture,orient,mode});await delay(80);
+   assert.deepEqual((await verify()).errors,[],`fixture ${orient} ${mode}`);
+   const text=await page.locator(`#chips text.chip-${mode}[data-hash="${mode==='local'?'dev-tip':'upstream-dev'}"]`).evaluate(e=>{const c=e.cloneNode(true);c.querySelectorAll('title').forEach(t=>t.remove());return c.textContent;});
+   assert.ok(!text.includes(mode==='local'?'dev-tip':'upstrea'),text);
+ }
+ // All refs synchronized => no divergence panels or differing-tip hash suffix.
+ fixture.refs=fixture.refs.filter(r=>r.kind==='local').flatMap(l=>[{...l,ahead:0,behind:0},{name:l.upstream,hash:l.hash,kind:'remote'}]);
+ await page.evaluate(f=>window.__geometry.render(f),fixture);await delay(50);
+ assert.equal(await page.locator('#panels .glass').count(),0);
+ assert.equal(await page.locator('#chips .ref-hash').count(),0);
+ assert.deepEqual(errors,[]);writeFileSync(join(out,'results.json'),JSON.stringify(results,null,2));
+ console.log('Ref/edge geometry passed: real history in both orientations, both fold modes, both views; merge/shared ancestry fixture; synchronized refs.');
+}finally{await browser?.close();server.kill();}

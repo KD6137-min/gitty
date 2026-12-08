@@ -1,7 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::net::TcpStream;
+mod service;
+#[cfg(windows)]
+mod windows;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -9,6 +12,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const BAR_HEIGHT: f64 = 315.0;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const BAR_WIDTH: f64 = 315.0;
 
 /// Linux 当前朝向：拖拽吸附和重新定位时要用。
@@ -53,12 +57,10 @@ fn project_root() -> Option<PathBuf> {
     cwd.join("server.mjs").exists().then_some(cwd)
 }
 
-fn server_ready() -> bool {
-    TcpStream::connect_timeout(
-        &"127.0.0.1:4173".parse().expect("addr"),
-        Duration::from_millis(200),
-    )
-    .is_ok()
+// Optional isolated profile for diagnostics/portable launches; relative paths are ignored.
+fn data_directory(app: &tauri::AppHandle) -> Option<PathBuf> {
+    std::env::var_os("GITTY_DATA_DIR").map(PathBuf::from).filter(|p| p.is_absolute())
+        .or_else(|| app.path().app_data_dir().ok())
 }
 
 fn read_last_repo(dir: &Path) -> Option<String> {
@@ -68,212 +70,11 @@ fn read_last_repo(dir: &Path) -> Option<String> {
     list.into_iter().find(|p| Path::new(p).join(".git").exists())
 }
 
-/// Node 可执行文件。macOS GUI 应用从 Finder 启动时 PATH 不含 Homebrew，
-/// 直接 Command::new("node") 会失败，按 Homebrew(arm64/Intel) → 系统路径依次查找。
-fn node_binary() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] {
-            let path = Path::new(candidate);
-            if path.is_file() {
-                return path.to_path_buf();
-            }
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // 从桌面环境启动时 PATH 可能不含版本管理器；优先系统 node，找不到再交给 PATH。
-        for candidate in ["/usr/bin/node", "/usr/local/bin/node"] {
-            let path = Path::new(candidate);
-            if path.is_file() {
-                return path.to_path_buf();
-            }
-        }
-    }
-    PathBuf::from("node")
-}
-
-/// Linux release 包里的 Node sidecar。开发/未打包时返回 None，回退到系统 node。
-/// Tauri 会把 externalBin 安装到可执行文件旁或资源目录；两处都查。
-#[cfg(target_os = "linux")]
-fn sidecar_node(root: &Path) -> Option<PathBuf> {
-    let mut candidates = vec![
-        root.join("gitty-node"),
-        root.join("gitty-node-x86_64-unknown-linux-gnu"),
-        root.join("gitty-node-aarch64-unknown-linux-gnu"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("gitty-node"));
-            candidates.push(dir.join("gitty-node-x86_64-unknown-linux-gnu"));
-            candidates.push(dir.join("gitty-node-aarch64-unknown-linux-gnu"));
-            if let Some(prefix) = dir.parent() {
-                candidates.push(prefix.join("lib/Gitty/gitty-node"));
-                candidates.push(prefix.join("lib/gitty/gitty-node"));
-            }
-        }
-    }
-    candidates.into_iter().find(|path| path.is_file())
-}
-
-/// 启动随附的 Node 服务；如果 4173 已经在监听则直接复用。
-/// 安装版里 server.mjs 与 public/ 作为资源放在 exe 旁边（macOS 为 Contents/Resources）。
-fn spawn_server(
-    root: &Path,
-    data_dir: Option<PathBuf>,
-    last_repo: Option<String>,
-) -> Option<std::process::Child> {
-    if server_ready() {
-        return None;
-    }
-    let mut cmd = std::process::Command::new({
-        #[cfg(target_os = "linux")]
-        {
-            sidecar_node(root).unwrap_or_else(node_binary)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            node_binary()
-        }
-    });
-    cmd.arg("server.mjs");
-    if let Some(repo) = last_repo {
-        cmd.arg(format!("--repo={repo}"));
-    } else {
-        let demo = root.join("demo").join("showcase");
-        if demo.exists() {
-            cmd.arg(format!("--repo={}", demo.display()));
-        }
-    }
-    cmd.current_dir(root);
-    if let Some(dir) = data_dir {
-        cmd.env("GITTY_DATA_DIR", dir);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // 服务端还要调用 git；把 Homebrew 路径补进子进程 PATH
-        let path = format!(
-            "/opt/homebrew/bin:/usr/local/bin:{}",
-            std::env::var("PATH").unwrap_or_default()
-        );
-        cmd.env("PATH", path);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let child = cmd.spawn().ok()?;
-    for _ in 0..40 {
-        if server_ready() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    Some(child)
-}
-
 /// 主显示器的可用工作区（扣掉任务栏），单位：物理像素
-#[cfg(windows)]
-fn work_area() -> Option<(f64, f64, f64, f64)> {
-    #[repr(C)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-    #[link(name = "user32")]
-    extern "system" {
-        fn SystemParametersInfoW(action: u32, param: u32, pv: *mut core::ffi::c_void, ini: u32) -> i32;
-    }
-    let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
-    let ok = unsafe {
-        SystemParametersInfoW(
-            0x0030, // SPI_GETWORKAREA
-            0,
-            &mut rect as *mut _ as *mut core::ffi::c_void,
-            0,
-        )
-    };
-    (ok != 0).then(|| (rect.left as f64, rect.top as f64, rect.right as f64, rect.bottom as f64))
-}
-
-/// 把窗口摆到指定矩形，并压到 z 序最底
-#[cfg(windows)]
-fn place(hwnd_addr: isize, x: i32, y: i32, w: i32, h: i32) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetWindowPos(
-            hwnd: *mut core::ffi::c_void,
-            after: *mut core::ffi::c_void,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
-    }
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    unsafe {
-        SetWindowPos(
-            hwnd_addr as *mut core::ffi::c_void,
-            1usize as *mut core::ffi::c_void, // HWND_BOTTOM
-            x,
-            y,
-            w,
-            h,
-            SWP_NOACTIVATE,
-        );
-    }
-}
-
-/// 启动时把窗口摆到主屏工作区底部（只做一次）。
-/// Tauri 的 set_size/set_position 在创建阶段会被窗口管理器覆盖，这里用 Win32 强制定位。
-#[cfg(windows)]
-fn apply_bar(hwnd_addr: isize, scale: f64) {
-    // 线程里从 isize 重新构造指针（原始指针不是 Send）
-    std::thread::spawn(move || {
-        let bar_h = (BAR_HEIGHT * scale).round() as i32;
-        loop {
-            if let Some((left, _top, right, bottom_y)) = work_area() {
-                place(
-                    hwnd_addr,
-                    left.round() as i32,
-                    bottom_y.round() as i32 - bar_h,
-                    (right - left).round() as i32,
-                    bar_h,
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    });
-}
-
-/// 前端切换横/竖版：横向=底部全宽横条，竖向=左侧全高竖条
 #[tauri::command]
 fn set_orientation(window: tauri::WebviewWindow, orientation: String) {
     #[cfg(windows)]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = window.window_handle() {
-            if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                let addr = h.hwnd.get();
-                let scale = window.scale_factor().unwrap_or(1.0);
-                if let Some((left, top, right, bottom)) = work_area() {
-                    let bar_h = (BAR_HEIGHT * scale).round() as i32;
-                    let bar_w = (BAR_WIDTH * scale).round() as i32;
-                    let (x, y, w, hh) = if orientation == "v" {
-                        (left.round() as i32, top.round() as i32, bar_w, (bottom - top).round() as i32)
-                    } else {
-                        (left.round() as i32, bottom.round() as i32 - bar_h, (right - left).round() as i32, bar_h)
-                    };
-                    place(addr, x, y, w, hh);
-                }
-            }
-        }
-    }
+    windows::set_orientation(&window, orientation == "v");
     #[cfg(target_os = "macos")]
     {
         let vertical = orientation == "v";
@@ -294,38 +95,6 @@ fn set_orientation(window: tauri::WebviewWindow, orientation: String) {
 }
 
 /// 只把窗口压回 z 序最底，不改位置和大小（点击后调用，平时不调用，避免闪烁）
-#[cfg(windows)]
-fn set_bottom(hwnd_addr: isize) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetWindowPos(
-            hwnd: *mut core::ffi::c_void,
-            after: *mut core::ffi::c_void,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
-    }
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    unsafe {
-        SetWindowPos(
-            hwnd_addr as *mut core::ffi::c_void,
-            1usize as *mut core::ffi::c_void,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
-        );
-    }
-}
-
-/// macOS：把窗口铺到主屏可用区域（NSScreen.visibleFrame，已扣掉菜单栏和 Dock）。
-/// 横向贴底（全宽 × BAR_HEIGHT），竖向贴左（BAR_WIDTH × 全高）。
 #[cfg(target_os = "macos")]
 fn place_macos(window: &tauri::WebviewWindow, vertical: bool) {
     use objc2::MainThreadMarker;
@@ -619,10 +388,7 @@ fn save_edges(window: &tauri::WebviewWindow, h_edge: &str, v_edge: &str) {
 /// “隐藏已删除分支”状态（系统托盘和前端共用），存在应用数据目录，默认隐藏。
 /// Git 不保存分支删除记录，这里用“当前没有 ref 的链”来代表已删除分支。
 fn fold_file(app: &tauri::AppHandle) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join(".window-fold"))
+    data_directory(app).map(|dir| dir.join(".window-fold"))
 }
 
 fn read_fold(app: &tauri::AppHandle) -> bool {
@@ -909,31 +675,77 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
 /// Windows 系统托盘：品牌红菱形 + 右键菜单（显示 / 隐藏 / 退出）。
 #[cfg(windows)]
 fn setup_windows_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::menu::MenuBuilder;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::menu::{CheckMenuItemBuilder, MenuBuilder};
     use tauri::tray::TrayIconBuilder;
 
+    let folded = read_fold(app);
+    let history = CheckMenuItemBuilder::with_id("hide-deleted", "隐藏已删除分支")
+        .checked(folded)
+        .build(app)?;
     let menu = MenuBuilder::new(app)
         .text("show", "显示 Gitty")
         .text("hide", "隐藏 Gitty")
         .separator()
+        .text("orient-h", "横版")
+        .text("orient-v", "竖版")
+        .separator()
+        .item(&history)
+        .separator()
+        .text("reset-position", "重置窗口位置")
+        .separator()
         .text("quit", "退出 Gitty")
         .build()?;
 
+    let fold_state = AtomicBool::new(folded);
+    let history_item = history.clone();
+
     TrayIconBuilder::with_id("gitty-tray")
         .icon(tray_diamond_icon(Some((255, 107, 85)))) // #FF6B55
-        .tooltip("Gitty — 显示 / 隐藏 / 退出")
+        .tooltip("Gitty — 显示 / 隐藏 / 横竖 / 退出")
         .menu(&menu)
-        .show_menu_on_left_click(false) // Windows 上右键弹出菜单
-        .on_menu_event(|app, event| match event.id().as_ref() {
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if matches!(event, tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, button_state: tauri::tray::MouseButtonState::Up, .. }) {
+                if let Some(window) = tray.app_handle().get_webview_window("main") {
+                    if window.is_visible().unwrap_or(false) { let _ = window.hide(); }
+                    else { let _ = window.show(); windows::lower(&window); }
+                }
+            }
+        })
+        .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
+                    windows::lower(&window);
                 }
             }
             "hide" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
+            }
+            "orient-h" | "orient-v" => {
+                let next = if event.id().as_ref() == "orient-v" { "v" } else { "h" };
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval(&format!(
+                        "window.__gittySetOrientation && window.__gittySetOrientation('{next}')"
+                    ));
+                }
+            }
+            "history" | "hide-deleted" => {
+                let next = !fold_state.load(Ordering::SeqCst);
+                fold_state.store(next, Ordering::SeqCst);
+                let _ = history_item.set_checked(next);
+                write_fold(app, next);
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval(&format!(
+                        "window.__gittySetFold && window.__gittySetFold({next})"
+                    ));
+                }
+            }
+            "reset-position" => {
+                if let Some(window) = app.get_webview_window("main") { windows::reset(&window); }
             }
             "quit" => {
                 cleanup_server(app);
@@ -945,8 +757,7 @@ fn setup_windows_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Linux 托盘：libayatana-appindicator（GNOME 需要 AppIndicator 扩展才能显示）。
-/// 菜单与 Windows 一致，用来唤回无任务栏入口的贴底窗口。
+/// 退出时停止随应用启动的 Node 服务（复用已有服务时不会动它）。
 #[cfg(target_os = "linux")]
 fn setup_linux_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1031,8 +842,11 @@ fn cleanup_server(app: &tauri::AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![set_orientation, get_fold])
+        .invoke_handler(tauri::generate_handler![set_orientation, get_fold, service::get_server_connection])
         .setup(|app| {
             // macOS：附件应用，不显示 Dock 图标，也不参与 Cmd+Tab
             #[cfg(target_os = "macos")]
@@ -1044,24 +858,20 @@ fn main() {
             }
 
             // 最近仓库记录写到用户数据目录（安装目录通常不可写）
-            let data_dir = app.path().app_data_dir().ok();
+            let data_dir = data_directory(app.handle());
             if let Some(dir) = &data_dir {
                 let _ = std::fs::create_dir_all(dir);
             }
             let last_repo = data_dir.as_ref().and_then(|d| read_last_repo(d));
 
-            // 开发版/Windows 安装版：server.mjs 在 exe 附近或项目根；
-            // macOS .app / Linux 包：server.mjs 与 public/ 打在资源目录里。
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let root = project_root().or_else(|| {
-                app.path()
-                    .resource_dir()
-                    .ok()
-                    .filter(|dir| dir.join("server.mjs").exists())
-            });
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            let root = project_root();
-            let server = root.and_then(|root| spawn_server(&root, data_dir, last_repo));
+            // Release builds must use bundled resources, never a nearby source tree.
+            let resource_root = app.path().resource_dir().ok()
+                .filter(|dir| dir.join("server.mjs").is_file());
+            let root = if cfg!(debug_assertions) {
+                project_root().or(resource_root)
+            } else { resource_root };
+            let (server, connection) = service::spawn(root, data_dir.clone(), last_repo);
+            app.manage(connection);
             app.manage(ServerProcess(std::sync::Mutex::new(server)));
 
             // 界面用 Tauri 内置资源加载（本地来源，IPC 命令可用）
@@ -1078,7 +888,7 @@ fn main() {
                 .shadow(false);
             // Linux：resizable(false) 会把 WM_NORMAL_HINTS 的 min/max 锁在当前尺寸，
             // 之后横/竖切换就无法改宽高；Linux 不锁尺寸，由 place_linux_* 直接改 X11 几何。
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 builder = builder.resizable(false);
             }
@@ -1095,34 +905,18 @@ fn main() {
                     .always_on_bottom(true)
                     .visible(false);
             }
+            #[cfg(windows)]
+            { builder = builder.focused(false).visible(false).resizable(true); }
+            #[cfg(windows)]
+            if std::env::var_os("GITTY_DATA_DIR").is_some() {
+                if let Some(dir) = &data_dir { builder = builder.data_directory(dir.join("webview")); }
+            }
             let window = builder.build()?;
 
-            // 贴底：由后台线程用 Win32 每秒强制定位，避免被窗口管理器覆盖
+            // Windows 按移动/缩放事件吸附；不再用定时循环强制定位。
             #[cfg(windows)]
-            {
-                // Windows 10/11 原生亚克力：真正模糊桌面背景
-                let _ = window_vibrancy::apply_acrylic(&window, Some((18, 18, 18, 140)));
+            windows::setup(&window);
 
-                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                if let Ok(handle) = window.window_handle() {
-                    if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                        let scale = window.scale_factor().unwrap_or(1.0);
-                        let addr = h.hwnd.get();
-                        apply_bar(addr, scale);
-                        // 点击窗口获得焦点后，延迟 200ms 沉回底部；平时不做任何周期性操作
-                        window.on_window_event(move |event| {
-                            if matches!(event, tauri::WindowEvent::Focused(true)) {
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(Duration::from_millis(200));
-                                    set_bottom(addr);
-                                });
-                            }
-                        });
-                    }
-                }
-            }
-
-            // macOS：原生毛玻璃 + 贴主屏底部（Dock 之上）
             #[cfg(target_os = "macos")]
             {
                 place_macos(&window, false);

@@ -9,6 +9,15 @@
 
 **1.1**：Windows 桌面版已可用（Tauri + WebView2 + 原生 Acrylic）；macOS 版已在 Mac 上适配（vibrancy + 菜单栏图标）；Linux/X11 本地版可用（贴主屏工作区，无系统级背景模糊时以深色叠层降级）。
 
+## Windows 1.2.0（本地构建）
+
+以 Ubuntu 1.1.6 的已验证代码为基线，保留本地包豪斯/长标签/合并历史改进，补全 Windows 随包 Node、多屏 DPI 吸附、单实例托盘和安全的动态端口服务。
+
+- 安装包：`artifacts/windows-1.2.0/`（EXE 或 MSI 选一种）。
+- 构建：`npm ci`，然后 `npm run windows:build`。
+- 版本来源、安装/测试/排错：[Windows 1.2.0 说明](docs/windows-1.2.0.md)。
+- 这是本地整合版，尚未向 GitHub 发布。
+
 ## 界面
 
 - 本地提交：实心彩色小圆点
@@ -30,7 +39,7 @@
 - 聚焦模式：点击分支名或提交点；显示汇入分支名；方向键切换（上下切车道、左右切同车道相邻分支）；点击外部或 Esc 退出
 - 提交详情：双击提交点查看作者、时间、提交信息、文件增删
 - 工作区状态：已暂存 / 未暂存 / 未跟踪计数
-- Windows 系统托盘：菱形图标，右键显示 / 隐藏 / 退出 Gitty
+- Windows 系统托盘：左键菱形显示/隐藏；右键横竖切换、隐藏已删除分支、重置位置、退出 Gitty
 - 仓库切换：点击路径下拉，最近仓库持久化；可手动输入路径（支持 `~`），或从系统文件管理器选择文件夹
 - FETCH 手动拉取；AUTO 每 60 秒自动 fetch（记忆开关）
 - 快捷键：`T` 视角、`F` 聚焦、`R` 刷新、`End` 回到最新、`Esc` 退出聚焦
@@ -38,17 +47,17 @@
 
 ## 桌面版
 
-窗口：无边框、透明、跳过任务栏、置底不抢焦点；横版贴在任意显示器工作区的上边或下边（全宽×6cm），竖版贴左缘或右缘（Windows/macOS 6cm 宽；Linux 默认半屏宽，可拖内侧边调整）。Windows 使用原生 Acrylic，macOS 使用 vibrancy。Linux/X11 用 RandR + `_NET_WORKAREA` 定位，并按显示器分别吸附；Linux 托盘菜单提供横/竖切换和“隐藏已删除分支”（默认开启，只影响绘制）。X11 没有通用的窗口背后模糊 API，因此改用不透明深色底 `#1e1e1b`（透明窗口在软件合成下会逐渐累积变暗），内层的虚焦层级、玻璃带与点线语义保持不变。
+窗口：无边框、透明、跳过任务栏、置底不抢焦点；横版贴在任意显示器工作区的上边或下边（全宽×6cm），竖版贴左缘或右缘（macOS 6cm 宽；Windows/Linux 默认半屏宽，可拖内侧边调整）。Windows 使用原生 Acrylic，macOS 使用 vibrancy。Linux/X11 用 RandR + `_NET_WORKAREA` 定位，并按显示器分别吸附；Linux 托盘菜单提供横/竖切换和“隐藏已删除分支”（默认开启，只影响绘制）。X11 没有通用的窗口背后模糊 API，因此改用不透明深色底 `#1e1e1b`（透明窗口在软件合成下会逐渐累积变暗），内层的虚焦层级、玻璃带与点线语义保持不变。
 
 ```powershell
 npm install
 npm run tauri:dev      # 开发运行
-npm run tauri:build    # 生成安装包（release）
+npm run windows:build # Windows：校验 Node、测试并生成 EXE/MSI
 ```
 
 构建前置条件：
 
-- Node.js 18+
+- Node.js 24 LTS（安装包已内置，无需用户单独安装）
 - Rust（rustup，MSVC toolchain）
 - Visual Studio Build Tools（C++ 工作负载 + Windows SDK）
 - WebView2 Runtime（Win10/11 通常已自带）
@@ -101,9 +110,9 @@ scripts/build-demo.sh 演示仓库构建脚本
 
 ## 已知边界
 
-- 提交窗口 150 条；merge-base 超出窗口时按「全部远端独有」处理
-- rebase 副本识别依赖 author time + 作者 + 标题；`--reset-author` 或改写标题后无法自动配对；隐藏已删除分支时旧副本会一起隐藏
-- 远端链只画 first-parent 主线
+- 图上展示 150 条提交；远端归属与领先/落后计数使用本机 Git 可用的完整历史，浅克隆仍受本机历史范围限制
+- rebase 副本注释是基于 author time + 作者 + 标题的启发式提示，不改变真实分支指针
+- 远端实线按真实 Git 父子关系连接唯一节点位置，包含合并的第二及后续父提交
 - 没有 upstream 的本地分支不画玻璃带（无远端可比较）
 - Stash 不展示（只读定位）
 
@@ -111,3 +120,23 @@ scripts/build-demo.sh 演示仓库构建脚本
 
 MIT © 2026 KD6137-min
 
+
+### Windows 1.2.1：fetch 自动回退
+
+GitHub SSH 连接/认证失败时，Gitty 会临时通过 HTTPS 重试一次，不改 origin 或 push 配置。手动 FETCH 和 AUTO 均生效，界面显示回退结果。完整说明见 `docs/windows-1.2.1.md`；本地安装包在 `artifacts/windows-1.2.1/`。
+
+### Windows 1.2.2：车道布局修复
+
+修复首次显示图区域时错误使用 200px 高度的问题；横版车道最小间距提高到 32px，溢出可滚动，并保留无变化时不重绘。详见 `docs/windows-1.2.2.md`。
+
+### Windows 1.2.3：真实分支状态与自动远端检查
+
+圆圈、领先/落后计数改用完整 Git 祖先关系，不再遗漏 merge 的第二父分支，也不再按相似提交移动分支位置。默认 AUTO 每 60 秒 fetch，显示最近检查时间及失败状态。详见 `docs/windows-1.2.3.md`。
+
+### Windows 1.2.4：分支尖端与合并线修复
+
+移除共享远端历史在不同车道上的重复投影，所有提交实线连接真实父子节点；标签增加尖端引线，不同本地/上游位置显示短哈希。详见 `docs/windows-1.2.4.md`。
+
+### Windows 1.2.5：简化标签
+
+按使用反馈移除分支标签短哈希和虚线引线，保留同步状态及悬停详情；真实提交连线修复不变。详见 `docs/windows-1.2.5.md`。Windows 源码在 `windows/1.2.5` 分支维护，不覆盖 macOS 主线。

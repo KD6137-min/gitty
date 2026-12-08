@@ -1,3 +1,4 @@
+import { ancestry, membership, compareBranch, branchSummary } from './graph-state.mjs';
 // Gitty 前端：分支雷达（横 / 竖两种方向）
 // 布局把「时间轴」和「车道轴」抽象成两个方向：
 //   横向：时间 = x（最新在右），车道 = y（自上而下）
@@ -16,10 +17,23 @@ if (isTauri) {
   // macOS vibrancy 视图圆角为 16，页面叠加层同步圆角，避免四角露出深色方块
   if (/Macintosh/.test(navigator.userAgent)) document.documentElement.classList.add('tauri-macos');
   // Linux/X11 没有系统级背景模糊：只加深暗色叠加，内层虚焦语义不变
+  else if (/Windows/.test(navigator.userAgent)) document.documentElement.classList.add('tauri-windows');
   else if (/Linux/.test(navigator.userAgent)) document.documentElement.classList.add('tauri-linux');
 }
 // Tauri 内置资源来源需要显式指向本地 Node 服务；浏览器里用同源
-const API = isTauri ? 'http://localhost:4173' : '';
+const invoke = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+const connection = isTauri
+  ? await invoke('get_server_connection').catch(error => ({ error: String(error) }))
+  : { url: '', token: '' };
+const API = connection.url || '';
+function apiFetch(url, options = {}) {
+  if (connection.error) return Promise.reject(new Error(`本地服务启动失败：${connection.error}`));
+  return fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(30000),
+    headers: { ...options.headers, ...(connection.token ? { 'X-Gitty-Token': connection.token } : {}) } }).then(response => {
+      if (!response.ok) throw new Error(`本地服务请求失败（HTTP ${response.status}）`);
+      return response;
+    });
+}
 
 const qsOrient = new URLSearchParams(location.search).get('orient');
 let orientation = qsOrient === 'v' || qsOrient === 'h'
@@ -28,7 +42,7 @@ let orientation = qsOrient === 'v' || qsOrient === 'h'
 document.documentElement.dataset.orient = orientation;
 const isH = () => orientation === 'h';
 // 隐藏已删除分支：Linux 桌面端默认开启，由顶部系统托盘菜单切换；其它平台保持完整历史
-let foldMerged = document.documentElement.classList.contains('tauri-linux')
+let foldMerged = isTauri
   || new URLSearchParams(location.search).get('fold') === '1';
 const qsMode = new URLSearchParams(location.search).get('mode');
 if (qsMode === 'remote' || qsMode === 'local') document.documentElement.dataset.mode = qsMode;
@@ -39,7 +53,7 @@ const MARGIN_LANE = 44;    // 车道轴两端留白（横：上下；竖：左�
 const TAIL_H = 240;        // 横版右侧名字预留
 const TAIL_TOP = 150;      // 竖版顶部（旋转名字）预留
 const TAIL_BOTTOM = 60;    // 竖版底部预留
-const ROW_MIN = 14, ROW_MAX = 60;   // 横版行高
+const ROW_MIN = 32, ROW_MAX = 60;   // 横版行高
 const COL_MIN = 28, COL_MAX = 80;   // 竖版列宽
 const TIME_MIN = 44, TIME_MAX = 130; // 时间轴间距
 const PAD_NEWER_H = 240, PAD_OLDER_H = 140;  // 横版装箱预留（右/左）
@@ -251,18 +265,8 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     .sort((a, b) => a.name.localeCompare(b.name));
   const tailH = h ? Math.max(TAIL_H, Math.ceil(chipTailPx(locals, remotes, current))) : TAIL_H;
 
-  // 本地 ref 真正可达的所有提交（沿所有父节点，不只 first-parent）。
-  // 远端同名分支已经被 merge 进本地时，它的提交仍然属于本地历史，应该有实心点。
-  const localReach = new Set();
-  {
-    const stack = locals.map((r) => r.hash);
-    while (stack.length) {
-      const h = stack.pop();
-      if (localReach.has(h) || !inWin.has(h)) continue;
-      localReach.add(h);
-      for (const p of byHash.get(h).parents) stack.push(p);
-    }
-  }
+  const localReach = membership(commits, data.refs, 'local');
+  const remoteReach = membership(commits, data.refs, 'remote');
 
   // 链认领
   const chainOf = new Map();
@@ -300,14 +304,18 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     }
   }
   for (const head of remotesGhost) {
-    if (chainOf.has(head.hash)) continue;
+    if (chainOf.has(head.hash) || localReach.has(head.hash)) continue;
     const ch = freshChain('h:' + head.name, head.name, 'ghost');
-    claim(head.hash, ch.id, ch);
+    let cur = head.hash;
+    while (cur && inWin.has(cur) && !chainOf.has(cur) && !localReach.has(cur)) {
+      chainOf.set(cur, ch.id); ch.commits.push(cur); cur = byHash.get(cur).parents[0];
+    }
   }
   for (const c of commits) {
     if (chainOf.has(c.hash)) continue;
     const kids = childrenOf.get(c.hash) || [];
-    const fp = kids.find((k) => byHash.get(k.hash).parents[0] === c.hash && chainOf.has(k.hash));
+    const fp = kids.find((k) => byHash.get(k.hash).parents[0] === c.hash && chainOf.has(k.hash)
+      && (!localReach.has(c.hash) || chainById.get(chainOf.get(k.hash))?.kind === 'local'));
     if (fp) {
       const id = chainOf.get(fp.hash);
       const ch = chainById.get(id);
@@ -318,7 +326,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
       chainOf.set(c.hash, ch.id); ch.commits.push(c.hash);
     }
   }
-  const chainColorOf = (hash) => { const ch = chainById.get(chainOf.get(hash)); return ch ? ch.color : COLORS[0]; };
+  const chainColorOf = (hash) => { const ch = chainById.get(chainOf.get(hash)); return ch ? ch.color : currentTheme().colors[0]; };
   const chainKindOf = (hash) => { const ch = chainById.get(chainOf.get(hash)); return ch ? ch.kind : 'local'; };
 
   // 隐藏已删除分支：只保留仍有当前 ref 的链；无名历史侧链视为分支已删除。
@@ -327,7 +335,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     const keep = (commit) => {
       const ch = chainById.get(chainOf.get(commit.hash));
       // 有 ref 的链，或能从本地 ref 走到的提交（如被 merge 进来的远端历史）都保留
-      return !!(ch && ch.name) || localReach.has(commit.hash);
+      return !!(ch && ch.name) || localReach.has(commit.hash) || remoteReach.has(commit.hash);
     };
     commits = commits.filter(keep);
     byHash = new Map(commits.map((c) => [c.hash, c]));
@@ -481,7 +489,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   const edges = [];
   for (const c of commits) {
     const lane = laneOf.get(c.hash);
-    if (lane === undefined || chainKindOf(c.hash) === 'ghost') continue;
+    if (lane === undefined || !localReach.has(c.hash)) continue;
     const chainId = chainOf.get(c.hash);
     const color = chainColorOf(c.hash);
     const cp = pt(c.hash);
@@ -490,7 +498,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
         if (idx === 0) {
           const older = h ? { x: cp.x - 18, y: cp.y } : { x: cp.x, y: cp.y + 18 };
           const near = h ? { x: cp.x - 5, y: cp.y } : { x: cp.x, y: cp.y + 5 };
-          edges.push({ kind: 'stub', from: c.hash, chain: chainId, cx: timeOf.get(c.hash), x1: older.x, y1: older.y, x2: near.x, y2: near.y, color });
+          edges.push({ kind: 'stub', from: c.hash, parent: p, chain: chainId, cx: timeOf.get(c.hash), x1: older.x, y1: older.y, x2: near.x, y2: near.y, color });
         }
         return;
       }
@@ -499,33 +507,25 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
       const pp = pt(p);
       const pChain = chainOf.get(p);
       if (pLane === lane) {
-        edges.push({ kind: 'line', from: c.hash, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, x1: pp.x, y1: pp.y, x2: cp.x, y2: cp.y, color: idx === 0 ? color : chainColorOf(p) });
+        edges.push({ kind: 'line', from: c.hash, parent: p, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, x1: pp.x, y1: pp.y, x2: cp.x, y2: cp.y, color: idx === 0 ? color : chainColorOf(p) });
         return;
       }
       if (idx === 0) {
-        edges.push({ kind: 'path', from: c.hash, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: branchPath(pp, cp), color });
+        edges.push({ kind: 'path', from: c.hash, parent: p, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: branchPath(pp, cp), color });
       } else {
         // 汇入线从父提交所在车道出发；若同车道紧挨着另一个提交，提前拐弯，避免斜线贴着它
         const blocker = blockerOnLane(pLane, timeOf.get(p), timeOf.get(c.hash));
-        edges.push({ kind: 'path', from: c.hash, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: mergePath(pp, cp, blocker), color: chainColorOf(p) });
+        edges.push({ kind: 'path', from: c.hash, parent: p, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: mergePath(pp, cp, blocker), color: chainColorOf(p) });
       }
     });
   }
 
-  // 远端可达 + 远端独有合并边
-  const remoteReach = new Set();
-  const stack = [];
-  for (const r of remotes) if (inWin.has(r.hash)) { remoteReach.add(r.hash); stack.push(r.hash); }
-  while (stack.length) {
-    const cur = stack.pop();
-    for (const p of byHash.get(cur).parents) if (inWin.has(p) && !remoteReach.has(p)) { remoteReach.add(p); stack.push(p); }
-  }
+  // Full-history membership was computed before optional visual filtering.
   const remoteExtraEdges = [];
-  const remoteBranchStarts = [];
 
   // —— 节点 ——
   const nodes = commits
-    .filter((c) => laneOf.has(c.hash) && chainKindOf(c.hash) !== 'ghost')
+    .filter((c) => laneOf.has(c.hash) && localReach.has(c.hash))
     .map((c) => {
       const p = pt(c.hash);
       return {
@@ -546,7 +546,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     const p = pt(hash, lane);
     const isNew = !seen.has(hash);
     ringMap.set(hash, {
-      hash, x: p.x, y: p.y, t: timeOf.get(hash),
+      hash, lane, x: p.x, y: p.y, t: timeOf.get(hash),
       color: laneOf.has(hash) ? chainColorOf(hash) : fallbackColor,
       local: local && laneOf.has(hash) && chainKindOf(hash) !== 'ghost',
       chain: owner, isNew,
@@ -559,19 +559,17 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   for (const head of locals) {
     const up = data.refs.find((r) => r.kind === 'remote' && r.name === head.upstream);
     const headLane = laneOf.get(head.hash);
-    const base = { head, upstream: up ? up.name : '', ahead: null, behind: null, hasUpstream: !!up, inWindow: false };
+    const counts = compareBranch(head, up, byHash);
+    const base = { head, upstream: up ? up.name : '', ...counts, hasUpstream: !!up, inWindow: false };
     if (!up || headLane === undefined || !inWin.has(up.hash)) { stats.push(base); continue; }
     const uChain = chainFrom(up.hash);
     const lChain = chainFrom(head.hash);
-    const uSet = new Set(uChain); const lSet = new Set(lChain);
-    const aheadIdx = lChain.findIndex((x) => uSet.has(x));
-    const behindIdx = uChain.findIndex((x) => lSet.has(x));
-    const ahead = aheadIdx === -1 ? lChain.length : aheadIdx;
-    const behind = behindIdx === -1 ? uChain.length : behindIdx;
+    const uSet = ancestry([up.hash], byHash).hashes, lSet = ancestry([head.hash], byHash).hashes;
+    const { ahead, behind } = counts;
     const upT = timeOf.get(up.hash);
-    stats.push({ ...base, ahead, behind, inWindow: true, upT });
-    const remoteOnly = uChain.slice(0, behind === -1 ? uChain.length : behind);
-    const localOnly = lChain.slice(0, ahead);
+    stats.push({ ...base, inWindow: true, upT });
+    const remoteOnly = uChain.filter(x => !lSet.has(x));
+    const localOnly = lChain.filter(x => !uSet.has(x));
     let divOlder = null;
     for (const x of [...remoteOnly, ...localOnly]) {
       const t = timeOf.get(x);
@@ -581,26 +579,9 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     const localT = timeOf.get(head.hash);
     const newerT = h ? Math.max(upT, localT) : Math.min(upT, localT);
     for (const x of uChain) addRing(x, headLane, chainColorOf(head.hash), true, chainOf.get(head.hash));
-    const only = new Set(behind === -1 ? uChain : uChain.slice(0, behind));
-    const seg = uChain.slice(0, behind === -1 ? uChain.length : behind + 1);
-    for (const x of uChain) {
-      if (laneOf.has(x)) continue;
-      const c = byHash.get(x);
-      const cp = pt(x, headLane);
-      c.parents.forEach((p, idx) => {
-        if (idx === 0 || !inWin.has(p) || !laneOf.has(p)) return;
-        const pLane = laneOf.get(p);
-        const blocker = blockerOnLane(pLane, timeOf.get(p), timeOf.get(x));
-        remoteExtraEdges.push({ kind: 'path', chain: chainOf.get(head.hash), d: mergePath(pt(p, headLane), cp, blocker), color: chainColorOf(p) });
-      });
-    }
-    const firstShared = uChain.findIndex((x) => laneOf.has(x));
-    const prefix = firstShared === -1 ? uChain : uChain.slice(0, firstShared + 1);
+    // Divergence panels describe ranges only; they must not generate edges.
     remoteChains.push({
       kind: 'shadow', lane: headLane, color: chainColorOf(head.hash), chain: chainOf.get(head.hash),
-      points: seg.map((x) => pt(x, headLane)),
-      fullPoints: prefix.map((x) => pt(x, headLane)),
-      hits: seg.filter((x) => only.has(x)).map((x) => ({ hash: x, ...pt(x, headLane), subject: byHash.get(x).subject, time: byHash.get(x).time })),
       ahead, behind, divOlder, newerT,
       txT: upT, lxT: localT, tipT: upT,
     });
@@ -610,42 +591,60 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     if (ch.kind !== 'ghost' || !ch.commits.length) continue;
     const lane = laneOfChain.get(ch.id);
     if (lane === undefined) continue;
-    // 横版时间向右增大、竖版向下增大：尖端与最老提交的方向随朝向翻转
-    let tipHash = ch.commits[0], oldestHash = ch.commits[0];
+    // Select the actual remote tip in either orientation.
+    let tipHash = ch.commits[0];
     for (const x of ch.commits) {
       const t = timeOf.get(x);
       if (h ? t > timeOf.get(tipHash) : t < timeOf.get(tipHash)) tipHash = x;
-      if (h ? t < timeOf.get(oldestHash) : t > timeOf.get(oldestHash)) oldestHash = x;
-    }
-    const parent = byHash.get(oldestHash).parents[0];
-    if (parent && inWin.has(parent)) {
-      const pLane = laneOf.has(parent) ? laneOf.get(parent) : lane;
-      const ring = ringMap.get(parent);
-      const pp = ring ? { x: ring.x, y: ring.y } : pt(parent, pLane);
-      remoteBranchStarts.push({ chain: ch.id, color: ch.color, d: branchPath(pp, pt(oldestHash, lane)) });
     }
     for (const x of ch.commits) addRing(x, lane, ch.color, false, ch.id);
-    for (const x of ch.commits) {
-      const c = byHash.get(x);
-      const cp = pt(x, lane);
-      c.parents.forEach((p, idx) => {
-        if (idx === 0 || !inWin.has(p) || !laneOf.has(p)) return;
-        const pLane = laneOf.get(p);
-        const blocker = blockerOnLane(pLane, timeOf.get(p), timeOf.get(x));
-        remoteExtraEdges.push({ kind: 'path', chain: ch.id, d: mergePath(pt(p, lane), cp, blocker), color: chainColorOf(p) });
-      });
-    }
     const pts = ch.commits.map((x) => pt(x, lane));
     const tipP = pt(tipHash, lane);
     ghostChains.push({ name: ch.name, color: ch.color, chain: ch.id, tipHash, tipX: tipP.x, tipY: tipP.y, tipT: timeOf.get(tipHash) });
     remoteChains.push({
       kind: 'ghostLane', lane, color: ch.color, chain: ch.id,
-      points: pts, fullPoints: pts,
-      hits: ch.commits.map((x) => ({ hash: x, ...pt(x, lane), subject: byHash.get(x).subject, time: byHash.get(x).time })),
       ahead: 0, behind: 0, divOlder: h ? Math.min(...pts.map((p) => p.x)) : Math.max(...pts.map((p) => p.y)),
       newerT: h ? Math.max(...pts.map((p) => p.x)) : Math.min(...pts.map((p) => p.y)),
       txT: timeOf.get(tipHash), lxT: timeOf.get(tipHash), tipT: timeOf.get(tipHash),
     });
+  }
+
+  // A ring means reachable from ANY remote ref, including second/octopus
+  // parents and branches without an upstream. First-parent is only geometry.
+  for (const c of commits) {
+    const lane = laneOf.get(c.hash);
+    if (!remoteReach.has(c.hash) || lane === undefined) continue;
+    addRing(c.hash, lane, chainColorOf(c.hash), localReach.has(c.hash), chainOf.get(c.hash));
+  }
+
+  // A commit has ONE rendered position, regardless of how many remotes reach it.
+  // Drawing a first-parent chain on each local lane creates imaginary junctions
+  // at projected coordinates. Connect real parent/child nodes instead.
+  for (const ref of remotes) {
+    const counterpart = locals.find(l => l.upstream === ref.name)
+      || locals.find(l => l.name === ref.name.replace(/^[^/]+\//, ''));
+    const hashes = chainFrom(ref.hash);
+    const fallback = laneOf.get(ref.hash) ?? laneOf.get(counterpart?.hash)
+      ?? hashes.map(hash => laneOf.get(hash)).find(lane => lane !== undefined);
+    if (fallback === undefined) continue;
+    for (const hash of hashes) addRing(hash, fallback, chainColorOf(counterpart?.hash || hash), localReach.has(hash), chainOf.get(counterpart?.hash || hash));
+  }
+  for (const c of commits) {
+    if (!remoteReach.has(c.hash) || localReach.has(c.hash)) continue;
+    const child = ringMap.get(c.hash);
+    if (!child) continue;
+    for (const [index, hash] of c.parents.entries()) {
+      const parent = ringMap.get(hash);
+      if (!parent) continue; // Window boundary: never invent an endpoint.
+      const color = index === 0 ? child.color : parent.color;
+      const base = { from: c.hash, parent: hash, chain: child.chain, color };
+      if (parent.lane === child.lane) {
+        remoteExtraEdges.push({ ...base, kind: 'line', x1: parent.x, y1: parent.y, x2: child.x, y2: child.y });
+      } else {
+        remoteExtraEdges.push({ ...base, kind: 'path', d: index === 0 ? branchPath(parent, child)
+          : mergePath(parent, child, blockerOnLane(parent.lane, parent.t, child.t)) });
+      }
+    }
   }
 
   // —— 玻璃带 ——
@@ -668,9 +667,9 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   }
 
   return {
-    commits, timeOf, laneOf, lanePos, laneSize, svgW, svgH, contentW: timeLen, contentH: timeLen,
-    edges, nodes, stats, remoteChains, remoteExtraEdges, remoteBranchStarts, remoteReach,
-    remoteRings: [...ringMap.values()], panels, chainOf, chainById,
+    viewportW, viewportH, commits, timeOf, laneOf, lanePos, laneSize, svgW, svgH, contentW: timeLen, contentH: timeLen,
+    edges, nodes, stats, remoteChains, remoteExtraEdges, remoteReach,
+    localReach, remoteRings: [...ringMap.values()], panels, chainOf, chainById,
     locals, current, ghostChains, chainColorOf, laneOfChain, pt,
     laneMaxT, laneMinT, chainMaxT,
   };
@@ -679,25 +678,22 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
 // —— SVG 片段 ——
 const edgeEl = (e) => {
   const cls = 'edge' + dim(e.chain);
-  if (e.kind === 'path') return `<path class="${cls}" d="${e.d}" style="stroke:${e.color}"/>`;
+  const refs = e.from && e.parent ? ` data-child="${esc(e.from)}" data-parent="${esc(e.parent)}"` : '';
+  if (e.kind === 'path') return `<path class="${cls}"${refs} d="${e.d}" style="stroke:${e.color}"/>`;
   if (e.kind === 'stub') return `<line class="${cls} stub" x1="${S(e.x1)}" y1="${S(e.y1)}" x2="${S(e.x2)}" y2="${S(e.y2)}" style="stroke:${e.color}"/>`;
-  return `<line class="${cls}" x1="${S(e.x1)}" y1="${S(e.y1)}" x2="${S(e.x2)}" y2="${S(e.y2)}" style="stroke:${e.color}"/>`;
+  return `<line class="${cls}"${refs} x1="${S(e.x1)}" y1="${S(e.y1)}" x2="${S(e.x2)}" y2="${S(e.y2)}" style="stroke:${e.color}"/>`;
 };
 
 const nodeEl = (n) => {
   const cls = 'node' + (n.head ? ' head' : '') + (n.isNew ? ' new' : '') + dim(n.chain);
   const theme = currentTheme();
   const paint = theme.nodeStroke ? `stroke:${n.color};fill:${n.color}` : `fill:${n.color}`;
-  return `<circle class="${cls}" cx="${S(n.x)}" cy="${S(n.y)}" r="${theme.nodeRadius}" style="${paint}"/>`;
+  return `<circle class="${cls}" data-hash="${esc(n.hash)}" cx="${S(n.x)}" cy="${S(n.y)}" r="${theme.nodeRadius}" style="${paint}"/>`;
 };
-
-const chainLineEl = (points, color, chain) => points.length > 1
-  ? `<polyline class="remote-line${dim(chain)}" points="${points.map((p) => `${S(p.x)},${S(p.y)}`).join(' ')}" style="stroke:${color}"/>`
-  : '';
 
 const ringEl = (r) => {
   const d = dim(r.chain);
-  return `<circle class="remote-ring${d}${r.isNew ? ' new' : ''}" cx="${S(r.x)}" cy="${S(r.y)}" r="8" style="stroke:${r.color}"/>`;
+  return `<circle data-hash="${esc(r.hash)}" class="remote-ring${d}${r.isNew ? ' new' : ''}" cx="${S(r.x)}" cy="${S(r.y)}" r="8" style="stroke:${r.color}"/>`;
 };
 
 // 竖版：长分支名在窄条右缘会被 SVG 裁掉，渲染后按实际宽度平移回可视区；
@@ -848,68 +844,16 @@ let lastRevision = null;
 let lastRepo = null;
 
 // —— 视图层折叠 rebase / cherry-pick 副本 ——
-// 旧分支 ref 还停在旧副本上，但同一改动已经以新副本被合并进别的分支时，
-// 把 ref 的视图位置移到新副本，并隐藏旧副本及其独占历史（不改 Git 数据）。
-function collapseRebasedCopies(data) {
-  const commits = data.commits || [];
-  if (!commits.length) return;
-  const byHash = new Map(commits.map((c) => [c.hash, c]));
-  const refHashes = new Set((data.refs || []).map((r) => r.hash));
-  const hasChild = new Set();
-  for (const c of commits) {
-    for (const p of c.parents) if (byHash.has(p)) hasChild.add(p);
-  }
-  // 原始 refs/tags 能到达的提交：新副本必须已经进入某条分支历史，才值得把 ref 移过去
-  const reachable = new Set();
-  {
-    const stack = [...refHashes, ...(data.tags || []).map((t) => t.hash)];
-    while (stack.length) {
-      const h = stack.pop();
-      if (reachable.has(h) || !byHash.has(h)) continue;
-      reachable.add(h);
-      for (const p of byHash.get(h).parents) stack.push(p);
-    }
-  }
-  const groups = new Map();
-  for (const c of commits) {
-    if (!Number.isFinite(c.authorTime) || !c.subject) continue;
-    const key = `${c.authorTime}\u0000${c.author}\u0000${c.email}\u0000${c.subject}`;
-    const arr = groups.get(key) || [];
-    arr.push(c);
-    groups.set(key, arr);
-  }
-  const remap = new Map();
-  for (const arr of groups.values()) {
-    if (arr.length < 2) continue;
-    arr.sort((a, b) => a.time - b.time);
-    for (let i = 0; i < arr.length - 1; i++) {
-      const a = arr[i], b = arr[i + 1];
-      // 旧副本必须是 ref 的尖端且没有子提交（整条旧分支可隐藏）；
-      // 新副本不能自己也有 ref，否则是两个现存分支，不能合并显示。
-      if (!refHashes.has(a.hash) || hasChild.has(a.hash) || refHashes.has(b.hash)) continue;
-      if (!reachable.has(b.hash)) continue;
-      remap.set(a.hash, b.hash);
-    }
-  }
-  if (!remap.size) return;
-  data.refs = data.refs.map((r) => (remap.has(r.hash) ? { ...r, hash: remap.get(r.hash) } : r));
-  // 只保留从 refs / tags 仍可达的提交，旧副本独占的历史随之消失
-  const roots = new Set(data.refs.map((r) => r.hash));
-  for (const t of (data.tags || [])) roots.add(t.hash);
-  const keep = new Set();
-  const stack = [...roots];
-  while (stack.length) {
-    const h = stack.pop();
-    if (keep.has(h) || !byHash.has(h)) continue;
-    keep.add(h);
-    for (const p of byHash.get(h).parents) stack.push(p);
-  }
-  data.commits = commits.filter((c) => keep.has(c.hash));
-}
-
+// Always render actual refs/hashes; similar rebased commits are not interchangeable.
 function render(data) {
-  collapseRebasedCopies(data);
   lastData = data;
+  // A display:none graph measures as zero. Reveal the correct content first,
+  // otherwise first load (and empty -> populated repo switches) use 200px and
+  // the unchanged-graph cache preserves a permanently compressed layout.
+  const populated = data.commits.length > 0;
+  $('#empty').hidden = populated;
+  $('#graph').hidden = !populated;
+  $('#timeline').hidden = !populated;
   const scroll = $('#scroll');
   const W = scroll.clientWidth || Math.max(window.innerWidth, 400);
   const H = scroll.clientHeight || 200;
@@ -961,13 +905,9 @@ function render(data) {
   const edgeHtml = L.edges.map(edgeEl).join('');
   const nodeHtml = L.nodes.map(nodeEl).join('');
 
-  const branchStartHtml = L.remoteBranchStarts.map((p) => `<path class="edge${dim(p.chain)}" d="${p.d}" style="stroke:${p.color}"/>`);
-  const remoteBackParts = L.remoteChains.map((ch) => chainLineEl(ch.points, ch.color, ch.chain));
-  remoteBackParts.push(...branchStartHtml);
-  const remoteFrontParts = L.remoteChains.map((ch) => chainLineEl(ch.fullPoints, ch.color, ch.chain));
-  remoteFrontParts.push(...L.edges.filter((e) => e.from && L.remoteReach.has(e.from)).map(edgeEl));
-  remoteFrontParts.push(...L.remoteExtraEdges.map(edgeEl));
-  remoteFrontParts.push(...branchStartHtml);
+  // Remote layers share exactly the same node-to-node geometry.
+  const remoteParts = L.edges.filter(e => e.from && L.remoteReach.has(e.from)).map(edgeEl);
+  remoteParts.push(...L.remoteExtraEdges.map(edgeEl));
   const ringsHtml = L.remoteRings.map(ringEl).join('');
 
   const coloredPanels = currentTheme().panelColor;
@@ -978,8 +918,8 @@ function render(data) {
 
   $('#backLocal').innerHTML = edgeHtml;
   $('#backDots').innerHTML = nodeHtml;
-  $('#backRemote').innerHTML = remoteBackParts.join('');
-  $('#frontRemote').innerHTML = remoteFrontParts.join('');
+  $('#backRemote').innerHTML = remoteParts.join('');
+  $('#frontRemote').innerHTML = remoteParts.join('');
   $('#frontEdges').innerHTML = edgeHtml;
   $('#frontDots').innerHTML = nodeHtml;
   $('#rings').innerHTML = ringsHtml;
@@ -1040,27 +980,27 @@ function render(data) {
   };
   // 竖版按每个 / 分行；横版仍然用 / 连回一整行
   const splitName = (name) => String(name).split('/').filter(Boolean);
-  const chipText = (x, y, lines, color, chainId, extraCls = '', extraHtml = '', current = false, lift = false) => {
+  const chipText = (x, y, lines, color, chainId, extraCls = '', extraHtml = '', current = false, lift = false, hash = '') => {
     const cls = `chip${extraCls}${dim(chainId)}`;
     if (isH()) {
       const text = lines.filter(Boolean).join('/');
       // 分支名默认压在车道线上；若右侧还有线延续，抬到线上方，避免把线切断
       const baseY = lift ? y - 10 : y + 6.5;
       // 横版当前分支的锥形标记在渲染后按文本宽度放置（placeHorizontalCones）
-      return `<text class="${cls}" data-chain="${esc(chainId)}" x="${S(x + 22)}" y="${S(baseY)}" style="fill:${color}">${esc(text)}${extraHtml}</text>`;
+      return `<text class="${cls}" data-chain="${esc(chainId)}" data-hash="${esc(hash)}" x="${S(x + 22)}" y="${S(baseY)}" style="fill:${color}">${esc(text)}${extraHtml}</text>`;
     }
     const rows = lines.map((part, i) => (i === 0 ? part : '/' + part));
     const topBaseline = y - 16 - Math.max(0, rows.length - 1) * 28;
     let textEl;
     if (rows.length <= 1) {
-      textEl = `<text class="${cls} chip-v" data-chain="${esc(chainId)}" x="${S(x)}" y="${S(y - 16)}" text-anchor="middle" style="fill:${color}">${esc(rows[0] || '')}${extraHtml}</text>`;
+      textEl = `<text class="${cls} chip-v" data-chain="${esc(chainId)}" data-hash="${esc(hash)}" x="${S(x)}" y="${S(y - 16)}" text-anchor="middle" style="fill:${color}">${esc(rows[0] || '')}${extraHtml}</text>`;
     } else {
       // 有几个 / 就分几行：第一行只留前缀，后续每行以 / 开头
       const spans = rows.map((row, i) => {
         const baseline = y - 16 - (rows.length - 1 - i) * 28;
         return `<tspan x="${S(x)}" y="${S(baseline)}">${esc(row)}${i === rows.length - 1 ? extraHtml : ''}</tspan>`;
       }).join('');
-      textEl = `<text class="${cls} chip-v" data-chain="${esc(chainId)}" text-anchor="middle" style="fill:${color}">${spans}</text>`;
+      textEl = `<text class="${cls} chip-v" data-chain="${esc(chainId)}" data-hash="${esc(hash)}" text-anchor="middle" style="fill:${color}">${spans}</text>`;
     }
     // 竖版当前分支：锥形标记在名字正上方。上半部保持菱形，下半部拉长指向名字。
     const cone = current ? (() => {
@@ -1083,17 +1023,19 @@ function render(data) {
     const aliases = aliasHeads.map((l) => l.name);
     // 当前分支可能是同一尖端上的别名（如 main · dev），也要标在当前 chip 上
     const isCur = head.name === L.current || aliases.includes(L.current);
-    const aliasTxt = aliases.length ? `<tspan class="chip-count" dx="7">· ${esc(aliases.join(' · '))}</tspan>` : '';
+    const sync = branchSummary(head);
+    const syncText = Number.isInteger(head.ahead) && Number.isInteger(head.behind) ? sync : (head.upstream ? sync : '');
+    const aliasTxt = (syncText ? `<tspan class="chip-count" dx="7">${esc(syncText)}</tspan>` : '')
+      + (aliases.length ? `<tspan class="chip-count" dx="7">· ${esc(aliases.join(' · '))}</tspan>` : '');
     const color = L.chainColorOf(head.hash);
     const chainId = L.chainOf.get(head.hash);
     const theme = currentTheme();
     const labelW = textPx(splitName(head.name).filter(Boolean).join('/'), theme.chipFont)
       + (aliases.length ? 7 + textPx('· ' + aliases.join(' · '), theme.chipCountFont) : 0)
+      + (syncText ? 7 + textPx(syncText, theme.chipCountFont) : 0)
       + (isCur ? 30 : 0);
-    // 分叉时远端尖端可能更靠“新”一侧，名字放到两者之后，避免盖住远端提交
-    let labelT = st && st.inWindow && st.upT != null
-      ? (isH() ? Math.max(t, st.upT) : Math.min(t, st.upT))
-      : t;
+    // 标签锚定真实本地提交；避让只能改变文字位置，不能改变分支含义。
+    const labelT = t; // A local branch label stays at its actual tip, not its upstream tip.
     const plan = labelPlan(lane, labelT, head.hash, labelW);
     const lp = isH() ? { x: labelT, y: p.y } : { x: p.x, y: labelT };
     // 竖版让位：玻璃带顶边会压住名字；尖端有 tag 时也要给 tag 名留出上方空间
@@ -1103,7 +1045,7 @@ function render(data) {
       lp.y -= panelPad || tagPad ? 12 : 0;
     }
     const localCls = ' chip-local' + (isCur ? ' current' : '');
-    chips.push(chipText(lp.x, lp.y, splitName(head.name), color, chainId, localCls, aliasTxt, isCur, plan.lift));
+    chips.push(chipText(lp.x, lp.y, splitName(head.name), color, chainId, localCls, aliasTxt, isCur, plan.lift, head.hash));
   }
   // 远端视角按远端 tip 分组：origin/main · origin/dev 指向同一个提交时应落在同一点，
   // 不能各自挂到对应本地分支的车道上（否则 origin/dev 会跑到 dev 的红色车道上）。
@@ -1114,13 +1056,13 @@ function render(data) {
     if (short === 'dev' || short === 'develop') return 1;
     return 2;
   };
-  // 远端视角：同一尖端上的名字合成一个 chip；相邻尖端的名字如果会连成一片，
-  // 也并到新尖端，用 · 分开，避免看起来像一长串。
+  // 远端视角只合并同一真实提交上的别名，不合并相邻但不同的提交。
+  const remotePoint = hash => L.laneOf.has(hash) ? L.pt(hash) : L.remoteRings.find(r => r.hash === hash);
   const byHash = new Map();
   for (const r of data.refs) {
     if (r.kind !== 'remote' || /\/HEAD$/.test(r.name)) continue;
     if (ghostNames.has(r.name)) continue; // 纯远端分支由 chip-ghost 标
-    if (!L.laneOf.has(r.hash)) continue;
+    if (!remotePoint(r.hash)) continue;
     const arr = byHash.get(r.hash) || [];
     arr.push(r.name);
     byHash.set(r.hash, arr);
@@ -1134,46 +1076,32 @@ function render(data) {
   };
   const remoteGroups = [...byHash].map(([hash, names]) => {
     names.sort((a, b) => remoteRank(a) - remoteRank(b) || a.localeCompare(b));
-    return { hash, names, lane: L.laneOf.get(hash), x: L.pt(hash).x };
+    return { hash, names, lane: L.laneOf.get(hash) ?? L.remoteRings.find(r => r.hash === hash)?.lane, x: remotePoint(hash).x };
   }).sort((a, b) => a.lane - b.lane || a.x - b.x);
-  const mergedGroups = [];
-  if (isH()) {
-    // 只有横版的名字是左右排开的；竖版名字在尖端上方按时间排，不会连成一串
-    for (const g of remoteGroups) {
-      const prev = mergedGroups[mergedGroups.length - 1];
-      if (prev && prev.lane === g.lane && g.x - prev.x < prev.width + 12) {
-        // 新（右）尖端接在前，旧名字作为后缀
-        prev.names = [...g.names, ...prev.names];
-        prev.hash = g.hash;
-        prev.x = g.x;
-        prev.width = labelWidth(prev.names);
-      } else {
-        mergedGroups.push({ ...g, width: labelWidth(g.names), names: [...g.names] });
-      }
-    }
-  } else {
-    for (const g of remoteGroups) mergedGroups.push({ ...g, width: labelWidth(g.names), names: [...g.names] });
-  }
+  // Only aliases on the exact same hash may share a label. Never move a ref
+  // onto an adjacent commit just to reduce visual collisions.
+  const mergedGroups = remoteGroups.map(g => ({ ...g, width: labelWidth(g.names) }));
   for (const g of mergedGroups) {
     const [first, ...rest] = g.names;
     const hash = g.hash;
-    const p = L.pt(hash);
+    const p = remotePoint(hash);
     const padY = !isH() && tagByHash.has(hash) ? 12 : 0;
-    const color = L.chainColorOf(hash);
-    const chainId = L.chainOf.get(hash);
-    const remoteAlias = rest.length
+    const ring = L.remoteRings.find(r => r.hash === hash);
+    const color = ring?.color || L.chainColorOf(hash);
+    const chainId = ring?.chain || L.chainOf.get(hash);
+    const remoteAlias = (rest.length
       ? `<tspan class="chip-count" dx="7">· ${esc(rest.join(' · '))}</tspan>`
-      : '';
+      : '');
     const lane = g.lane ?? L.laneOf.get(hash);
     const plan = labelPlan(lane, L.timeOf.get(hash), hash, g.width);
     chips.push(chipText(p.x, p.y - padY, splitName(first), color, chainId, ' chip-remote', remoteAlias,
-      false, plan.lift));
+      false, plan.lift, hash));
   }
   for (const g of L.ghostChains) {
     const padY = !isH() && g.tipHash && tagByHash.has(g.tipHash) ? 12 : 0;
     const plan = labelPlan(L.laneOfChain.get(g.chain), g.tipT, g.tipHash, textPx(g.name, currentTheme().ghostFont));
     chips.push(chipText(g.tipX, g.tipY - padY, splitName(g.name), g.color, g.chain, ' chip-ghost',
-      '', false, plan.lift));
+      '', false, plan.lift, g.tipHash));
   }
   // tag：三角 + 名称
   for (const [hash, names] of tagByHash) {
@@ -1212,6 +1140,17 @@ function render(data) {
     }
   }
   $('#chips').innerHTML = chips.join('');
+  for (const chip of document.querySelectorAll('#chips text.chip[data-hash]')) {
+    const local = chip.classList.contains('chip-local');
+    const refs = data.refs.filter(ref => ref.kind === (local ? 'local' : 'remote') && ref.hash === chip.dataset.hash);
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    title.textContent = refs.map(ref => {
+      const up = ref.upstream && data.refs.find(r => r.kind === 'remote' && r.name === ref.upstream);
+      return `${ref.name}: ${ref.hash}` + (local ? ` · ${branchSummary(ref)}` : '')
+        + (up ? `\n${up.name}: ${up.hash}` : '');
+    }).join('\n');
+    chip.appendChild(title);
+  }
   if (!isH()) fitVerticalChips(L.svgW);
   else {
     fitHorizontalChips(L.svgW);
@@ -1220,10 +1159,14 @@ function render(data) {
     placeHorizontalCones();
   }
 
+
   const tagsAt = (hash) => (tagByHash.get(hash) || []).join(', ');
   const hits = [];
-  for (const nd of L.nodes) hits.push(hitEl(nd.x, nd.y, nd, '提交', nd.chain, tagsAt(nd.hash)));
-  for (const ch of L.remoteChains) for (const d of ch.hits) hits.push(hitEl(d.x, d.y, d, '远端独有', ch.chain, tagsAt(d.hash)));
+  for (const nd of L.nodes) hits.push(hitEl(nd.x, nd.y, nd, L.remoteReach.has(nd.hash) ? '本地提交 · 远端已包含' : '本地提交 · 当前远端快照未包含', nd.chain, tagsAt(nd.hash)));
+  for (const ring of L.remoteRings) if (!L.localReach.has(ring.hash)) {
+    const commit = L.commits.find(c => c.hash === ring.hash);
+    if (commit) hits.push(hitEl(ring.x, ring.y, { ...commit, ...ring }, '远端独有', ring.chain, tagsAt(ring.hash)));
+  }
   $('#hits').innerHTML = hits.join('');
 
   // 被隐藏的已删除分支提交也记为已见，切回完整历史时不会误报“新提交”
@@ -1349,7 +1292,7 @@ async function openDetail(hash, el) {
   card.innerHTML = '<div class="meta">读取中…</div>';
   positionNear(card, el);
   try {
-    const d = await fetch(`${API}/api/commit/${encodeURIComponent(hash)}`, { cache: 'no-store' }).then((r) => r.json());
+    const d = await apiFetch(`${API}/api/commit/${encodeURIComponent(hash)}`, { cache: 'no-store' }).then((r) => r.json());
     if (!d.ok) throw new Error(d.error);
     const when = new Date(d.time * 1000).toLocaleString();
     const files = d.files.slice(0, 12).map((f) =>
@@ -1381,14 +1324,14 @@ function positionNear(card, el) {
 
 // —— 新提交提示 ——
 let noticeTimer = 0;
-function showNotice(text) {
+function showNotice(text, duration = 2600) {
   const el = $('#notice');
   if (!el) return;
   el.textContent = text;
   el.title = text;
   el.hidden = false;
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  noticeTimer = setTimeout(() => { el.hidden = true; }, duration);
 }
 
 // —— 聚焦 ——
@@ -1436,6 +1379,7 @@ function chainEntries(L) {
 let lastUserScroll = -Infinity;
 let progTarget = -1;
 function scrollToNewest() {
+  if (!lastLayout) return;
   if (performance.now() - lastUserScroll < 6000) return;
   const scroll = $('#scroll');
   const horizontal = isH();
@@ -1594,7 +1538,7 @@ function bindUi() {
     const list = $('#repo-list');
     list.innerHTML = '<div class="repo-menu-title">读取中…</div>';
     try {
-      const d = await fetch(`${API}/api/repos`, { cache: 'no-store' }).then((r) => r.json());
+      const d = await apiFetch(`${API}/api/repos`, { cache: 'no-store' }).then((r) => r.json());
       list.innerHTML = (d.recent || []).length
         ? d.recent.map((p) => `<button type="button" class="repo-item${p === d.current ? ' current' : ''}" data-path="${esc(p)}" title="${esc(p)}">${esc(p)}</button>`).join('')
         : '<div class="repo-menu-title">还没有最近仓库</div>';
@@ -1604,9 +1548,10 @@ function bindUi() {
   };
   async function switchRepo(path) {
     try {
-      const d = await fetch(`${API}/api/repo`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) }).then((r) => r.json());
+      const d = await apiFetch(`${API}/api/repo`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) }).then((r) => r.json());
       if (!d.ok) throw new Error(d.error);
       repoMenu.hidden = true;
+      repoGeneration++;
       refresh();
     } catch (error) { showNotice(error.message); }
   }
@@ -1653,35 +1598,59 @@ function bindUi() {
   // fetch
   const fetchBtn = $('#fetch');
   const autoBtn = $('#auto');
-  let autoTimer = 0;
+  let autoTimer = 0, autoOn = false, autoLastRepo = null, fetchingRepo = null, pendingAuto = false;
+  scheduleAutoFetch = repo => {
+    if (autoOn && repo && repo !== autoLastRepo) { autoLastRepo = repo; queueMicrotask(() => doFetch(false)); }
+  };
   async function doFetch(verbose = true) {
-    if (fetchBtn.classList.contains('busy')) return;
+    if (fetchBtn.classList.contains('busy')) {
+      if (!verbose && lastData?.repo !== fetchingRepo) pendingAuto = true;
+      return;
+    }
+    fetchingRepo = lastData?.repo;
     fetchBtn.classList.add('busy');
     fetchBtn.textContent = 'FETCH…';
+    const badge = $('#remote-status'); if (badge) { badge.textContent = '检查远端…'; badge.dataset.state = 'checking'; }
     try {
-      const d = await fetch(`${API}/api/fetch`, { method: 'POST' }).then((r) => r.json());
-      if (!d.ok) throw new Error(d.error);
-      await refresh();
-      if (verbose) showNotice('已 fetch');
+      const d = await apiFetch(`${API}/api/fetch`, { method: 'POST', signal: AbortSignal.timeout(190000) }).then((r) => r.json());
+      if (d.ok) clientFetchFailure = null;
+      await refresh(); // A failed remote must not hide another remote's new refs.
+      const recovered = (d.remotes || []).filter(r => r.fallback && r.ok).map(r => r.remote);
+      const recovery = recovered.length ? `${recovered.join('、')}：SSH 失败，已通过 HTTPS 完成 fetch（远程地址未修改）` : '';
+      const summary = d.ok ? (recovery || '已 fetch') : [recovery, d.error].filter(Boolean).join('\n');
+      fetchBtn.title = [d.repo, summary].filter(Boolean).join('\n');
+      fetchBtn.dataset.transport = recovered.length ? 'https-fallback' : '';
+      if (!d.ok) throw new Error(summary);
+      if (verbose || recovered.length) showNotice(summary, recovered.length ? 8000 : 2600);
     } catch (error) {
       const msg = String(error.message || error);
       const hint = /ssh|could not read|permission denied|resolve host|connection timed out|network is unreachable|proxy/i.test(msg)
         ? '（检查 SSH 密钥 / 网络 / 代理）'
         : '';
-      showNotice(msg + hint);
+      clientFetchFailure = { repo: fetchingRepo, time: Date.now(), error: msg };
+      fetchBtn.title = msg + hint;
+      showNotice(msg + hint, 10000);
       console.error(error);
     }
-    finally { fetchBtn.classList.remove('busy'); fetchBtn.textContent = 'FETCH'; }
+    finally {
+      fetchBtn.classList.remove('busy'); fetchBtn.textContent = 'FETCH';
+      updateRemoteStatus(lastData);
+      if (pendingAuto && autoOn) { pendingAuto = false; queueMicrotask(() => doFetch(false)); }
+    }
   }
   fetchBtn.addEventListener('click', () => doFetch(true));
   function setAuto(on) {
+    autoOn = on;
     autoBtn.classList.toggle('on', on);
     try { localStorage.setItem('gitty-auto-fetch', on ? '1' : '0'); } catch {}
     clearInterval(autoTimer);
-    autoTimer = on ? setInterval(() => doFetch(false), 60_000) : 0;
+    autoTimer = on ? setInterval(() => { if (lastData?.ok) doFetch(false); }, 60_000) : 0;
+    autoLastRepo = null;
+    if (on) scheduleAutoFetch(lastData?.repo);
+    updateRemoteStatus(lastData);
   }
   autoBtn.addEventListener('click', () => setAuto(!autoBtn.classList.contains('on')));
-  try { if (localStorage.getItem('gitty-auto-fetch') === '1') setAuto(true); } catch {}
+  try { setAuto(localStorage.getItem('gitty-auto-fetch') !== '0'); } catch { setAuto(true); }
 
   const styleBtn = $('#style-toggle');
   if (styleBtn) {
@@ -1702,7 +1671,7 @@ function bindUi() {
     const el = $(selector);
     if (!el) return;
     el.addEventListener('pointerdown', (e) => {
-      if (!isTauri || !document.documentElement.classList.contains('tauri-linux')) return;
+      if (!isTauri || !document.documentElement.matches('.tauri-linux, .tauri-windows')) return;
       e.preventDefault();
       e.stopPropagation();
       const inv = (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke)
@@ -1808,15 +1777,55 @@ function applyStyle(style, persist = true) {
   if (lastData) render(lastData);
 }
 
-async function refresh() {
+let scheduleAutoFetch = () => {};
+let clientFetchFailure = null;
+function updateRemoteStatus(data) {
+  const badge = $('#remote-status');
+  if (!badge || $('#fetch')?.classList.contains('busy')) return;
+  let state = data?.remoteSync;
+  if (clientFetchFailure && clientFetchFailure.repo === data?.repo && clientFetchFailure.time > (state?.checkedAt || 0)) {
+    state = { ...state, ok: false, error: clientFetchFailure.error };
+  }
+  const stamp = time => time ? new Date(time).toLocaleTimeString('zh-CN', { hour12: false }) : '尚无';
+  if (!state) {
+    badge.textContent = '远端未检查'; badge.dataset.state = 'unknown';
+    badge.title = '当前仅显示本地保存的远端快照。AUTO 开启时每 60 秒检查一次；FETCH 立即检查。';
+  } else if (!state.ok) {
+    badge.textContent = '远端检查失败'; badge.dataset.state = 'error';
+    badge.title = `远端状态可能过期；上次成功：${stamp(state.lastSuccessAt)}\n${state.error || ''}`;
+  } else if (!state.remotes?.some(r => !r.skipped)) {
+    badge.textContent = '无可检查远端'; badge.dataset.state = 'unknown';
+    badge.title = '没有远程仓库，或所有远程仓库均设置为跳过 fetch。';
+  } else {
+    badge.textContent = `远端 ${stamp(state.checkedAt)}`; badge.dataset.state = 'ok';
+    badge.title = `最近成功检查：${new Date(state.checkedAt).toLocaleString()}。圆圈表示该远端快照已包含提交；不是推送按钮。`;
+  }
+}
+
+let refreshInFlight = null;
+let refreshQueued = false;
+let repoGeneration = 0;
+function refresh() {
+  if (refreshInFlight) { refreshQueued = true; return refreshInFlight; }
+  refreshInFlight = refreshOnce().finally(() => {
+    refreshInFlight = null;
+    if (refreshQueued) { refreshQueued = false; refresh(); }
+  });
+  return refreshInFlight;
+}
+async function refreshOnce() {
+  const generation = repoGeneration;
   try {
-    const data = await fetch(`${API}/api/graph`, { cache: 'no-store' }).then((r) => r.json());
+    const data = await apiFetch(`${API}/api/graph`, { cache: 'no-store' }).then((r) => r.json());
+    if (generation !== repoGeneration) return;
     if (!data.ok) throw new Error(data.error);
     // 数据没变就不重绘：避免每 2.2 秒重建 SVG 导致时间轴/图层周期性闪烁
     const same = lastData
-      && Number.isFinite(data.revision)
-      && data.revision === lastRevision
-      && data.repo === lastRepo;
+      && typeof data.graphKey === 'string'
+      && data.graphKey === lastData.graphKey
+      && data.repo === lastRepo
+      && (!data.commits.length || (lastLayout?.viewportW === $('#scroll').clientWidth
+        && lastLayout?.viewportH === $('#scroll').clientHeight));
     lastRevision = data.revision;
     lastRepo = data.repo;
     if (same) {
@@ -1826,15 +1835,18 @@ async function refresh() {
     } else {
       render(data);
     }
+    updateRemoteStatus(data);
+    scheduleAutoFetch(data.repo);
     $('#status').className = 'status';
     $('#status').title = '已连接';
   } catch (error) {
+    if (generation !== repoGeneration) return;
     $('#status').className = 'status offline';
     $('#status').title = error.message;
     if (!lastData) {
       const empty = $('#empty');
       empty.hidden = false;
-      empty.innerHTML = '<div class="empty-title">点击上方路径框选择一个 Git 仓库</div><div class="empty-hint">只读访问 · 支持任意本地 Git 仓库</div>';
+      empty.innerHTML = `<div class="empty-title">${connection.error ? '本地服务未能启动' : '点击上方路径框选择一个 Git 仓库'}</div><div class="empty-hint">${esc(error.message)}</div>`;
       $('#graph').hidden = true;
       $('#timeline').hidden = true;
       $('#repo-label').textContent = '选择 Git 仓库';
@@ -1848,13 +1860,13 @@ bindUi();
 // Linux 首次 map 后 WM 可能覆盖掉窗口尺寸，页面加载完再确认一次当前方向；
 // Windows/macOS 维持原来的「仅竖版启动时重新定位」行为。
 const isLinuxTauri = document.documentElement.classList.contains('tauri-linux');
-if (isTauri && (orientation === 'v' || isLinuxTauri)) {
+if (isTauri && (orientation === 'v' || isLinuxTauri || document.documentElement.classList.contains('tauri-windows'))) {
   const api = window.__TAURI__;
   const inv = api && (api.core?.invoke || api.invoke);
   if (inv) inv('set_orientation', { orientation }).catch(() => {});
 }
 // 同步系统托盘里的“隐藏已删除分支”勾选状态
-if (isTauri && isLinuxTauri) {
+if (isTauri) {
   const api = window.__TAURI__;
   const inv = api && (api.core?.invoke || api.invoke);
   if (inv) {
@@ -1867,4 +1879,5 @@ if (isTauri && isLinuxTauri) {
   }
 }
 refresh();
-setInterval(refresh, 2200);
+setInterval(() => { if (!document.hidden) refresh(); }, 2200);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

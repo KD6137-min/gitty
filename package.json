@@ -1,6 +1,6 @@
 {
   "name": "gitty",
-  "version": "1.2.0",
+  "version": "1.2.5",
   "private": true,
   "description": "A quiet, Bauhaus-style Git branch radar",
   "scripts": {
@@ -8,7 +8,10 @@
     "start": "node server.mjs",
     "demo": "node server.mjs --repo=demo/showcase",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "test": "node --test tests/*.test.mjs",
+    "windows:runtime": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-node.ps1",
+    "windows:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4"

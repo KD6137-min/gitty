@@ -1,17 +1,28 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync, watch, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { extname, join, normalize, resolve } from 'node:path';
+import { extname, join, normalize, resolve, relative, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import { randomBytes, createHash } from 'node:crypto';
+import { findGit, isAllowedOrigin, parseStatus, parseNumstat } from './server-runtime.mjs';
+import { createFetchCoordinator, fetchError } from './server-fetch.mjs';
+import { createSemanticReader } from './server-graph.mjs';
+const readSemantics = createSemanticReader();
+const remoteSync = new Map();
+const fetchRepository = createFetchCoordinator();
 const exec = promisify(execFile);
+const gitBinary = findGit();
+const desktop = !!process.env.GITTY_READY_FILE;
+const apiToken = desktop ? randomBytes(32).toString('hex') : '';
+const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', GIT_OPTIONAL_LOCKS: '0' };
 // 雷达窗口：取所有 refs 里最新的 N 个提交。150 条兼顾桌面雷达性能与前端布局/SVG 体积。
 const COMMIT_LIMIT = 150;
 let root = resolve(process.argv.find((arg) => arg.startsWith('--repo='))?.slice(7) || process.cwd());
 const publicDir = join(import.meta.dirname, 'public');
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 // 安装版会把 server.mjs 放在只读的安装目录里，最近仓库记录改写到用户数据目录
 const DATA_DIR = process.env.GITTY_DATA_DIR || import.meta.dirname;
 try { mkdirSync(DATA_DIR, { recursive: true }); } catch { /* 忽略 */ }
@@ -38,15 +49,23 @@ if (existsSync(join(root, '.git'))) addRecent(root);
 
 function readJsonBody(req) {
   return new Promise((resolveBody, reject) => {
-    let raw = '';
+    req.setEncoding('utf8');
+    let raw = '', failed = false;
     req.on('data', (chunk) => {
+      if (failed) return;
       raw += chunk;
-      if (raw.length > 100_000) req.destroy();
+      if (Buffer.byteLength(raw) > 100_000) {
+        failed = true; raw = '';
+        reject(new Error('请求内容过大'));
+        req.resume();
+      }
     });
     req.on('end', () => {
+      if (failed) return;
       try { resolveBody(JSON.parse(raw || '{}')); } catch (error) { reject(error); }
     });
     req.on('error', reject);
+    req.on('aborted', () => reject(new Error('请求已取消')));
   });
 }
 
@@ -55,32 +74,33 @@ function json(res, payload) {
   res.end(JSON.stringify(payload));
 }
 
-async function git(args) {
+async function git(args, repo = root) {
   // Trust only the repository explicitly selected for this Gitty process.
   // Per-invocation safe.directory also covers demo repos created by another
   // Windows account (Codex's sandbox) without weakening any other repo.
-  const { stdout } = await exec('git', ['-C', root, '-c', `safe.directory=${root}`, ...args], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
-  return stdout.trim();
+  const { stdout } = await exec(gitBinary, ['-C', repo, '-c', `safe.directory=${repo}`, ...args], { windowsHide: true, env: gitEnv, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
+  return stdout.trimEnd();
 }
 
-function parseStatus(raw) {
-  let staged = 0, unstaged = 0, untracked = 0;
-  for (const line of raw.split('\n')) {
-    if (!line || line.startsWith('##')) continue;
-    const x = line[0], y = line[1];
-    if (x === '?' && y === '?') { untracked += 1; continue; }
-    if (x !== ' ' && x !== '?') staged += 1;
-    if (y !== ' ' && y !== '?') unstaged += 1;
-  }
-  return { staged, unstaged, untracked };
-}
 
+const runGit = git;
+let graphCache = null;
 async function graph() {
+  const key = `${root}\0${revision}`;
+  if (graphCache?.key === key && Date.now() - graphCache.time < 1500) return graphCache.promise;
+  const promise = readGraph(root, revision);
+  graphCache = { key, time: Date.now(), promise };
+  return promise;
+}
+async function readGraph(repo, snapshotRevision) {
+  const root = repo, revision = snapshotRevision;
+  const git = (args) => runGit(args, repo);
   try {
     // 整个 DAG（本地 + 远端引用可达的提交），最新在前，窗口 150 条。
-    // 客户端自行做车道分配、ahead/behind、影子链 —— 服务端只需几次 git 调用。
+    // 客户端只负责车道/连线；提交归属和 ahead/behind 由 Git 完整历史计算。
     // at/an/ae 用于识别 rebase / cherry-pick 的“同一改动、不同 hash”副本。
-    const raw = await git(['log', '--exclude=refs/stash', '--all', `--max-count=${COMMIT_LIMIT}`, '--format=%x1e%H%x1f%P%x1f%ct%x1f%at%x1f%an%x1f%ae%x1f%s']);
+    const head = await git(['rev-parse', '--verify', 'HEAD']).catch(() => '');
+    const raw = await git(['log', '--exclude=refs/stash', '--all', ...(head ? ['HEAD'] : []), `--max-count=${COMMIT_LIMIT}`, '--format=%x1e%H%x1f%P%x1f%ct%x1f%at%x1f%an%x1f%ae%x1f%s']);
     const commits = raw
       ? raw.split('\x1e').filter(Boolean).map((row) => {
           const [hash, parentText, time, authorTime, author, email, subject] = row.split('\x1f');
@@ -104,9 +124,15 @@ async function graph() {
       const name = kind === 'remote' ? full.slice('refs/remotes/'.length) : full.slice('refs/heads/'.length);
       return { name, hash, upstream: upstream || '', kind, current: head.trim() === '*' };
     }).filter((ref) => !(ref.kind === 'remote' && /\/HEAD$/.test(ref.name))); // origin/HEAD 是符号引用，不是分支
+    if (head && !refs.some(ref => ref.current)) {
+      refs.push({ name: 'HEAD (detached)', hash: head, upstream: '', kind: 'local', current: true });
+    }
+    const semantics = await readSemantics({ gitBinary, repo, refs, commits, env: gitEnv });
+    for (const commit of commits) { commit.local = semantics.local.has(commit.hash); commit.remote = semantics.remote.has(commit.hash); }
+    for (const ref of refs) if (ref.kind === 'local') Object.assign(ref, semantics.comparisons.get(ref.name));
     // 工作区状态 + 标签（annotated tag 用 *objectname 取它指向的提交）
     const [statusRaw, tagRaw] = await Promise.all([
-      git(['status', '--porcelain=v1', '-b']).catch(() => ''),
+      git(['status', '--porcelain=v1', '-z']).catch(() => ''),
       git(['for-each-ref', '--format=%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)', 'refs/tags']).catch(() => ''),
     ]);
     const status = parseStatus(statusRaw);
@@ -116,23 +142,41 @@ async function graph() {
           return { name, hash: type === 'tag' && deref ? deref : hash };
         })
       : [];
-    return { ok: true, repo: root, commits, refs, tags, status, revision };
+    // fs.watch is only an optimization. A content fingerprint also detects updates
+    // in linked worktrees, network folders and repositories whose watcher failed.
+    const graphKey = createHash('sha256').update(JSON.stringify([commits, refs, tags])).digest('hex');
+    return { ok: true, repo: root, commits, refs, tags, status, revision, graphKey, remoteSync: remoteSync.get(repo) || null };
   } catch (error) {
     return { ok: false, error: `无法读取 Git 仓库：${error.message}`, repo: root, revision };
   }
 }
 
-const server = createServer(async (req, res) => {
-  // Tauri 内置资源来源（http://tauri.localhost）跨域访问本地 API
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
-    res.end();
-    return;
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch(error => {
+    console.error(error);
+    if (!res.headersSent) { res.writeHead(400, { 'Content-Type': 'application/json' }); }
+    if (!res.writableEnded) res.end(JSON.stringify({ ok: false, error: '请求无效' }));
+  });
+});
+async function handleRequest(req, res) {
+  const port = server.address()?.port;
+  if (!isAllowedOrigin(req.headers.origin, port)
+      || ![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host)) {
+    res.writeHead(403); res.end('Forbidden origin'); return;
   }
+  if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,X-Gitty-Token');
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
   const url = new URL(req.url, 'http://localhost');
+  if (apiToken && url.pathname.startsWith('/api/') && req.headers['x-gitty-token'] !== apiToken) {
+    res.writeHead(401); res.end('Unauthorized'); return;
+  }
+  if (url.pathname.startsWith('/api/')) {
+    const method = ['/api/repo', '/api/fetch'].includes(url.pathname) ? 'POST' : 'GET';
+    if (req.method !== method) { res.writeHead(405, { Allow: method }); res.end('Method not allowed'); return; }
+  }
   if (url.pathname === '/api/graph') {
     // A person opening the diagnostic URL should land on the graph UI.
     if (req.headers.accept?.includes('text/html')) {
@@ -153,9 +197,10 @@ const server = createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const raw = String(body.path || '').trim();
       // 手动输入的 ~ / ~/xxx 展开为用户目录
+      if (!raw) throw new Error('请输入仓库路径');
       const expanded = raw === '~' || raw.startsWith('~/') ? join(homedir(), raw.slice(1)) : raw;
       const target = resolve(expanded);
-      const { stdout } = await exec('git', ['-C', target, '-c', `safe.directory=${target}`, 'rev-parse', '--show-toplevel'], { windowsHide: true, timeout: 15000 });
+      const { stdout } = await exec(gitBinary, ['-C', target, '-c', `safe.directory=${target}`, 'rev-parse', '--show-toplevel'], { windowsHide: true, env: gitEnv, timeout: 15000 });
       const top = stdout.trim();
       if (!top) throw new Error('不是 git 仓库');
       root = resolve(top);
@@ -169,30 +214,35 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === '/api/fetch' && req.method === 'POST') {
+    const repo = root; // A repository switch must not redirect an in-flight fetch.
     try {
-      await exec('git', ['-C', root, '-c', `safe.directory=${root}`, 'fetch', '--all', '--prune'], { windowsHide: true, timeout: 90_000, maxBuffer: 8 * 1024 * 1024 });
-      revision += 1;
-      json(res, { ok: true });
+      const result = await fetchRepository({ gitBinary, repo, env: gitEnv });
+      remoteSync.set(repo, { checkedAt: Date.now(), ok: result.ok,
+        lastSuccessAt: result.ok && result.remotes?.some(r => !r.skipped) ? Date.now() : remoteSync.get(repo)?.lastSuccessAt || null,
+        error: result.error || '', remotes: result.remotes });
+      if (remoteSync.size > 32) remoteSync.delete(remoteSync.keys().next().value);
+      if (root === repo) revision += 1; // Also refresh partial multi-remote success.
+      json(res, { ...result, repo });
     } catch (error) {
-      json(res, { ok: false, error: `fetch 失败：${error.message}` });
+      remoteSync.set(repo, { checkedAt: Date.now(), ok: false, lastSuccessAt: remoteSync.get(repo)?.lastSuccessAt || null, error: fetchError(error) });
+      json(res, { ok: false, repo, error: `fetch 失败：${fetchError(error)}` });
     }
     return;
   }
   if (url.pathname.startsWith('/api/commit/')) {
     const hash = decodeURIComponent(url.pathname.slice('/api/commit/'.length));
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    if (!/^[0-9a-f]{4,40}$/i.test(hash)) {
+    if (!/^[0-9a-f]{4,64}$/i.test(hash)) {
       res.end(JSON.stringify({ ok: false, error: '无效的提交 hash' }));
       return;
     }
     try {
+      const repo = root;
+      const git = args => runGit(args, repo);
       const meta = await git(['show', '-s', '--format=%H%x00%an%x00%ae%x00%ct%x00%s%x00%b', hash]);
       const [full, author, email, time, subject, body] = meta.split('\0');
-      const numstat = await git(['show', '--numstat', '--format=', hash]).catch(() => '');
-      const files = numstat.split('\n').filter(Boolean).map((line) => {
-        const [add, del, path] = line.split('\t');
-        return { path, add: add === '-' ? null : Number(add), del: del === '-' ? null : Number(del) };
-      });
+      const numstat = await git(['show', '--numstat', '-z', '--format=', hash]).catch(() => '');
+      const files = parseNumstat(numstat);
       res.end(JSON.stringify({
         ok: true, hash: full, author, email, time: Number(time),
         subject: (subject || '').trim(), body: (body || '').trim(),
@@ -206,10 +256,14 @@ const server = createServer(async (req, res) => {
 
   const requested = url.pathname === '/' ? '/index.html' : url.pathname;
   const file = normalize(join(publicDir, requested));
-  if (!file.startsWith(publicDir) || !existsSync(file)) { res.writeHead(404); res.end('Not found'); return; }
-  res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream' });
-  res.end(await readFile(file));
-});
+  const rel = relative(publicDir, file);
+  if (rel.startsWith('..') || isAbsolute(rel) || !existsSync(file)) { res.writeHead(404); res.end('Not found'); return; }
+  try {
+    const contents = await readFile(file);
+    res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream' });
+    res.end(contents);
+  } catch { res.writeHead(404); res.end('Not found'); }
+}
 
 // 文件监听：切换仓库时重建。linked worktree 的 .git 是文件，退化为非递归监听；
 // 轮询始终是兜底。
@@ -229,4 +283,15 @@ function startWatch() {
 startWatch();
 
 const port = Number(process.env.PORT || 4173);
-server.listen(port, () => console.log(`Gitty is running at http://localhost:${port}  (repository: ${root})`));
+server.listen(port, '127.0.0.1', () => {
+  const url = `http://127.0.0.1:${server.address().port}`;
+  if (desktop) writeFileSync(process.env.GITTY_READY_FILE, JSON.stringify({ url, token: apiToken, pid: process.pid }));
+  console.log(`Gitty is running at ${url} (repository: ${root}; git: ${gitBinary})`);
+});
+server.on('error', error => { console.error(error); process.exit(1); });
+if (process.env.GITTY_PARENT_PID) {
+  const parent = Number(process.env.GITTY_PARENT_PID);
+  setInterval(() => {
+    try { process.kill(parent, 0); } catch { process.exit(0); }
+  }, 3000).unref();
+}

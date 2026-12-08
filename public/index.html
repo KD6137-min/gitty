@@ -6,6 +6,7 @@
     <title>Gitty</title>
     <link id="theme-default" rel="stylesheet" href="/style.css" media="all" />
     <link id="theme-bauhaus" rel="stylesheet" href="/bauhaus.css" media="not all" />
+    <link rel="stylesheet" href="/windows.css" />
     <script>
       (function () {
         try {
@@ -46,6 +47,7 @@
           <div class="h-controls">
             <div class="shortcuts" aria-hidden="true"><kbd>T</kbd><span>视角</span><kbd>F</kbd><span>聚焦</span><kbd>R</kbd><span>刷新</span></div>
             <div class="fetch-group">
+              <span id="remote-status" class="remote-status" title="圆圈表示最近获取的远端历史；尚未联网检查">远端未检查</span>
               <button id="fetch" class="tool-btn" title="git fetch --all --prune">FETCH</button>
               <button id="auto" class="tool-btn" title="每 60 秒自动 fetch">AUTO</button>
             </div>
