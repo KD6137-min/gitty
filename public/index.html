@@ -46,6 +46,18 @@
         <div class="h-right">
           <div class="h-controls">
             <div class="shortcuts" aria-hidden="true"><kbd>T</kbd><span>视角</span><kbd>F</kbd><span>聚焦</span><kbd>R</kbd><span>刷新</span></div>
+            <details id="graph-key" class="graph-key" data-tauri-drag-region="false">
+              <summary class="tool-btn">图例</summary>
+              <div class="graph-key-body">
+                <b>节点和连线</b>
+                <span>● 普通提交　◆ / ◇ 合并提交</span>
+                <span>外圆环：已包含在远端快照中</span>
+                <span>短刻度：当前视图的分支尖端</span>
+                <span>共：当前更新路径重叠（连续段只标一次），或多个同类分支尖端指向同一节点</span>
+                <span>实线只连接真实父子提交；线的交叉不代表合并，合并必须落在菱形节点。</span>
+                <span>颜色用于追踪显示路径，不表示提交仅属于该分支。共享的更早公共历史不逐点标记。</span>
+              </div>
+            </details>
             <div class="fetch-group">
               <span id="remote-status" class="remote-status" title="圆圈表示最近获取的远端历史；尚未联网检查">远端未检查</span>
               <button id="fetch" class="tool-btn" title="git fetch --all --prune">FETCH</button>
@@ -91,6 +103,7 @@
             <g id="rings" class="rings"></g>
             <g id="frontDots" class="layer front-dots"></g>
             <g id="rebaseLinks" class="rebase-links"></g>
+            <g id="sharedNodes" class="shared-nodes"></g>
             <g id="chips" class="chips"></g>
           </svg>
           <div id="hits" class="hits"></div>

@@ -37,21 +37,44 @@ try{
      for(const c of L.commits){if(!eligible.has(c.hash)||!pos.has(c.hash))continue;for(const p of c.parents){if(pos.has(p)&&!keys.has(p+'>'+c.hash))errors.push('missing edge '+id+' '+p+'>'+c.hash);}}
      if(document.querySelector(`#${id} polyline`))errors.push('projected polyline still present');
    }
+   // The reported grading branch must stay continuous through both merge parents.
+   const route=['4375a8c','cbea9c2','9e620b5','f7f3313'].map(short=>[...pos.keys()].find(hash=>hash.startsWith(short)));
+   if(route.every(Boolean) && L.continuation.tracks.some(t => t.path[0] === route[0] && t.path.at(-1) === route.at(-1))){
+     const axis=document.documentElement.dataset.orient==='v'?'x':'y';
+     if(route.some(hash=>Math.abs(pos.get(hash)[axis]-pos.get(route[0])[axis])>.1))errors.push('grading continuation changes lanes');
+     for(const hash of route.slice(1,3))if(!document.querySelector(`#sharedNodes .shared-node[data-hash="${hash}"]`))errors.push('missing shared marker '+hash);
+   }
+   const marked=new Set();
+   for(const badge of document.querySelectorAll('#sharedNodes .shared-node')){
+     const hash=badge.dataset.hash,point=pos.get(hash);
+     if(marked.has(hash)||!point||!L.continuation.shared.has(hash))errors.push('invalid shared badge '+hash);
+     if(point&&(Math.abs(+badge.getAttribute('x')-point.x-11)>.15||Math.abs(+badge.getAttribute('y')-point.y+8)>.15))errors.push('shared badge overlaps lane '+hash);
+     marked.add(hash);
+   }
+   for(const c of L.commits){
+     if(!pos.has(c.hash)||c.parents.length<2)continue;
+     if(document.querySelectorAll(`#frontDots .merge-node[data-hash="${c.hash}"],#rings .merge-node[data-hash="${c.hash}"]`).length!==1)errors.push('missing/duplicate merge diamond '+c.hash);
+   }
    const labels=[...document.querySelectorAll('#chips text.chip[data-hash]')].filter(e=>e.getBoundingClientRect().width);
    for(const label of labels){
     const hash=label.dataset.hash;if(!hash)continue;
     const clone=label.cloneNode(true);clone.querySelectorAll('title').forEach(e=>e.remove());
     if(!label.querySelector('title')?.textContent.includes(hash))errors.push('missing tooltip hash '+hash);
     if(clone.querySelector('.ref-hash'))errors.push('visible hash '+hash);
+    if([0x2191,0x2193].some(code=>clone.textContent.includes(String.fromCodePoint(code)))||clone.textContent.includes(String.fromCodePoint(0x5df2,0x540c,0x6b65)))errors.push('visible sync suffix '+hash);
    }
    const visible = new Set(labels.map(l=>l.dataset.hash).filter(Boolean));
-   const ticks = [...document.querySelectorAll('#chips .ref-tip')];
-   if(ticks.length !== visible.size)errors.push('tick count must match visible ref tips');
-   for(const tick of ticks){
-     const point = pos.get(tick.dataset.hash), a = tick.getPointAtLength(0), b = tick.getPointAtLength(tick.getTotalLength());
-     if(!point || !visible.has(tick.dataset.hash) || Math.hypot((a.x+b.x)/2-point.x,(a.y+b.y)/2-point.y)>.15)errors.push('tick not at real tip '+tick.dataset.hash);
-     const horizontal = document.documentElement.dataset.orient !== 'v';
-     if(Math.abs(tick.getTotalLength()-12)>.15 || (horizontal?Math.abs(a.x-b.x):Math.abs(a.y-b.y))>.15)errors.push('wrong tick geometry');
+   const triangles = [...document.querySelectorAll('#chips .ref-tip-triangle')];
+   if(triangles.length !== visible.size)errors.push('triangle count must match visible ref tips');
+   for(const triangle of triangles){
+     const point = pos.get(triangle.dataset.hash);
+     const vertices=(triangle.getAttribute('d').match(/-?\d+(?:\.\d+)?/g)||[]).map(Number);
+     if(!point||!visible.has(triangle.dataset.hash)||vertices.length!==6){errors.push('invalid triangle tip '+triangle.dataset.hash);continue;}
+     const [apexX,apexY,leftX,upperY,lowerX,lowerY]=vertices;
+     const radius=commits.get(triangle.dataset.hash)?.parents.length>1?3.3:6.5;
+     if(Math.abs(apexX-point.x-radius)>.15||Math.abs(apexY-point.y)>.15||
+        Math.abs(leftX-lowerX)>.1||leftX>=point.x||Math.abs(upperY+lowerY-2*point.y)>.15||
+        [0,2,4].some((i)=>Math.hypot(vertices[i]-point.x,vertices[i+1]-point.y)>radius+.15))errors.push('triangle must point right and fit node '+triangle.dataset.hash);
    }
    if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-hash'))errors.push('unwanted label decoration');
    return {errors,edges:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.length};
@@ -79,6 +102,8 @@ try{
  for(const orient of ['h','v'])for(const mode of ['local','remote']){
    await page.evaluate(({fixture,orient,mode})=>{window.__geometry.render(fixture);window.__geometry.setOrientation(orient);window.__geometry.setMode(mode);},{fixture,orient,mode});await delay(80);
    assert.deepEqual((await verify()).errors,[],`fixture ${orient} ${mode}`);
+   const routeCheck=await page.evaluate(()=>{const L=window.__geometry.L(),path=['merge','remote-merge','remote-tip'];const axis=document.documentElement.dataset.orient==='v'?'x':'y';return path.map(hash=>L.laneOf.has(hash)?L.pt(hash)[axis]:null);});
+   assert.ok(routeCheck.every(n=>n!==null&&Math.abs(n-routeCheck[0])<.1),`fixture tracked continuation changed lanes ${routeCheck}`);
    const text=await page.locator(`#chips text.chip-${mode}[data-hash="${mode==='local'?'dev-tip':'upstream-dev'}"]`).evaluate(e=>{const c=e.cloneNode(true);c.querySelectorAll('title').forEach(t=>t.remove());return c.textContent;});
    assert.ok(!text.includes(mode==='local'?'dev-tip':'upstrea'),text);
  }

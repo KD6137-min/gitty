@@ -361,5 +361,16 @@ html[data-mode="remote"] .chip-ghost { display: inline; opacity: 1; }
 
 @media (max-width: 720px) { body { min-width: 0; } html[data-orient="h"] .repo { display: none; } }
 
-/* Actual branch-tip tick; no leader to the label. */
-.ref-tip { fill: none; stroke-width: 2; pointer-events: none; }
+/* Right-facing triangle at the actual tip; no leader to the label. */
+.ref-tip-triangle { stroke-width: 1; stroke-linejoin: round; pointer-events: none; }
+
+/* Shape communicates merge topology; "共" communicates shared active paths. */
+.merge-node { stroke-width: 1.6; stroke-linejoin: round; }
+.edge.merge-edge { stroke-width: 2.4; }
+.shared-node { font: 700 10px var(--font-mono); fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+#tip .relation-detail { white-space: normal; overflow-wrap: anywhere; color: #3F3C35; }
+.graph-key { position: relative; }
+.graph-key summary { list-style: none; cursor: pointer; display: flex; align-items: center; }
+.graph-key summary::-webkit-details-marker { display: none; }
+.graph-key-body { position: absolute; top: calc(100% + 8px); right: 0; z-index: 25; width: 290px; max-width: calc(100vw - 24px); padding: 12px; background: var(--bg); color: var(--ink); border: 1px solid var(--hair); box-shadow: 0 5px 20px #0005; font: 12px/1.65 var(--font-mono); }
+.graph-key-body span { display: block; margin-top: 5px; }

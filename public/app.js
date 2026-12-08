@@ -1,4 +1,4 @@
-import { ancestry, membership, compareBranch, branchSummary } from './graph-state.mjs';
+import { ancestry, membership, compareBranch, branchSummary, planContinuations, sharedMarkers } from './graph-state.mjs';
 // Gitty 前端：分支雷达（横 / 竖两种方向）
 // 布局把「时间轴」和「车道轴」抽象成两个方向：
 //   横向：时间 = x（最新在右），车道 = y（自上而下）
@@ -267,6 +267,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
 
   const localReach = membership(commits, data.refs, 'local');
   const remoteReach = membership(commits, data.refs, 'remote');
+  const continuation = planContinuations(commits, data.refs);
 
   // 链认领
   const chainOf = new Map();
@@ -290,18 +291,22 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     const ch = freshChain('h:' + head.name, head.name, 'local');
     claim(head.hash, ch.id, ch);
   }
-  const remoteHasLocal = (r) => locals.some((l) => l.name === r.name.replace(/^[^/]+\//, ''));
+  // Extend the actual local lane through a real path to its upstream. Shared
+  // remote-only nodes are assigned once, before unrelated remote chains claim them.
+  for (const [hash, localTip] of continuation.owners) {
+    if (chainOf.has(hash)) continue;
+    const id = chainOf.get(localTip), chain = chainById.get(id);
+    if (chain) { chainOf.set(hash, id); chain.commits.push(hash); }
+  }
+  const remoteHasLocal = (r) => locals.some((l) => l.upstream === r.name || l.name === r.name.replace(/^[^/]+\//, ''));
   const remotesLocal = remotes.filter(remoteHasLocal).sort((a, b) => tipTime(a) - tipTime(b));
   const remotesGhost = remotes.filter((r) => !remoteHasLocal(r)).sort((a, b) => tipTime(a) - tipTime(b));
   for (const head of remotesLocal) {
     if (chainOf.has(head.hash) || localReach.has(head.hash)) continue;
-    // 只认领远端领先、且尚未进入本地历史的 first-parent 前缀；
-    // 已经能从本地 ref 走到的提交留给下面的普通链认领。
-    let cur = head.hash, guard = 0;
-    while (cur && inWin.has(cur) && !chainOf.has(cur) && !localReach.has(cur) && guard++ < 4000) {
-      chainOf.set(cur, 'h:' + head.name);
-      cur = byHash.get(cur).parents[0];
-    }
+    // Diverged or truncated histories get a separate real lane, not a projected
+    // continuation on top of the local branch.
+    const chain = freshChain('h:' + head.name, head.name, 'remote');
+    claim(head.hash, chain.id, chain);
   }
   for (const head of remotesGhost) {
     if (chainOf.has(head.hash) || localReach.has(head.hash)) continue;
@@ -374,6 +379,10 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     if (!id || !chainById.has(id)) continue;
     const up = data.refs.find((r) => r.kind === 'remote' && r.name === head.upstream);
     if (!up || !inWin.has(up.hash)) continue;
+    // A genuine forward continuation is already reserved by its assigned nodes.
+    // The first-parent shadow would follow an unrelated side of a merge and
+    // reserve a huge, misleading span of this lane.
+    if (continuation.tracks.some(t => t.head === head && t.upstream === up)) continue;
     const uChain = chainFrom(up.hash);
     const lSet = new Set(chainFrom(head.hash));
     const bi = uChain.findIndex((x) => lSet.has(x));
@@ -498,7 +507,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
         if (idx === 0) {
           const older = h ? { x: cp.x - 18, y: cp.y } : { x: cp.x, y: cp.y + 18 };
           const near = h ? { x: cp.x - 5, y: cp.y } : { x: cp.x, y: cp.y + 5 };
-          edges.push({ kind: 'stub', from: c.hash, parent: p, chain: chainId, cx: timeOf.get(c.hash), x1: older.x, y1: older.y, x2: near.x, y2: near.y, color });
+          edges.push({ kind: 'stub', from: c.hash, parent: p, merge: c.parents.length > 1, parentIndex: idx, chain: chainId, cx: timeOf.get(c.hash), x1: older.x, y1: older.y, x2: near.x, y2: near.y, color });
         }
         return;
       }
@@ -507,15 +516,15 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
       const pp = pt(p);
       const pChain = chainOf.get(p);
       if (pLane === lane) {
-        edges.push({ kind: 'line', from: c.hash, parent: p, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, x1: pp.x, y1: pp.y, x2: cp.x, y2: cp.y, color: idx === 0 ? color : chainColorOf(p) });
+        edges.push({ kind: 'line', from: c.hash, parent: p, merge: c.parents.length > 1, parentIndex: idx, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, x1: pp.x, y1: pp.y, x2: cp.x, y2: cp.y, color: idx === 0 ? color : chainColorOf(p) });
         return;
       }
-      if (idx === 0) {
-        edges.push({ kind: 'path', from: c.hash, parent: p, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: branchPath(pp, cp), color });
+      if (idx === 0 && c.parents.length === 1) {
+        edges.push({ kind: 'path', from: c.hash, parent: p, merge: c.parents.length > 1, parentIndex: idx, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: branchPath(pp, cp), color });
       } else {
         // 汇入线从父提交所在车道出发；若同车道紧挨着另一个提交，提前拐弯，避免斜线贴着它
         const blocker = blockerOnLane(pLane, timeOf.get(p), timeOf.get(c.hash));
-        edges.push({ kind: 'path', from: c.hash, parent: p, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: mergePath(pp, cp, blocker), color: chainColorOf(p) });
+        edges.push({ kind: 'path', from: c.hash, parent: p, merge: c.parents.length > 1, parentIndex: idx, chain: chainId, pChain, cx: timeOf.get(c.hash), pX: pp.x, pY: pp.y, d: mergePath(pp, cp, blocker), color: chainColorOf(p) });
       }
     });
   }
@@ -531,7 +540,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
       return {
         hash: c.hash, x: p.x, y: p.y, t: timeOf.get(c.hash),
         color: chainColorOf(c.hash), chain: chainOf.get(c.hash),
-        subject: c.subject, time: c.time,
+        subject: c.subject, time: c.time, parents: c.parents, merge: c.parents.length > 1,
         head: c.hash === (data.refs.find((r) => r.current) || {}).hash,
         isNew: !seen.has(c.hash),
       };
@@ -548,8 +557,8 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     ringMap.set(hash, {
       hash, lane, x: p.x, y: p.y, t: timeOf.get(hash),
       color: laneOf.has(hash) ? chainColorOf(hash) : fallbackColor,
-      local: local && laneOf.has(hash) && chainKindOf(hash) !== 'ghost',
-      chain: owner, isNew,
+      local: localReach.has(hash), merge: byHash.get(hash).parents.length > 1,
+      chain: laneOf.has(hash) ? chainOf.get(hash) : owner, isNew,
     });
     seen.add(hash);
   };
@@ -636,12 +645,12 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     for (const [index, hash] of c.parents.entries()) {
       const parent = ringMap.get(hash);
       if (!parent) continue; // Window boundary: never invent an endpoint.
-      const color = index === 0 ? child.color : parent.color;
-      const base = { from: c.hash, parent: hash, chain: child.chain, color };
+      const color = c.parents.length > 1 ? parent.color : child.color;
+      const base = { from: c.hash, parent: hash, merge: c.parents.length > 1, parentIndex: index, chain: child.chain, color };
       if (parent.lane === child.lane) {
         remoteExtraEdges.push({ ...base, kind: 'line', x1: parent.x, y1: parent.y, x2: child.x, y2: child.y });
       } else {
-        remoteExtraEdges.push({ ...base, kind: 'path', d: index === 0 ? branchPath(parent, child)
+        remoteExtraEdges.push({ ...base, kind: 'path', d: index === 0 && c.parents.length === 1 ? branchPath(parent, child)
           : mergePath(parent, child, blockerOnLane(parent.lane, parent.t, child.t)) });
       }
     }
@@ -671,29 +680,32 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     edges, nodes, stats, remoteChains, remoteExtraEdges, remoteReach,
     localReach, remoteRings: [...ringMap.values()], panels, chainOf, chainById,
     locals, current, ghostChains, chainColorOf, laneOfChain, pt,
-    laneMaxT, laneMinT, chainMaxT,
+    laneMaxT, laneMinT, chainMaxT, continuation,
   };
 }
 
 // —— SVG 片段 ——
 const edgeEl = (e) => {
-  const cls = 'edge' + dim(e.chain);
-  const refs = e.from && e.parent ? ` data-child="${esc(e.from)}" data-parent="${esc(e.parent)}"` : '';
+  const cls = 'edge' + (e.merge ? ' merge-edge' : '') + dim(e.chain);
+  const refs = e.from && e.parent ? ` data-child="${esc(e.from)}" data-parent="${esc(e.parent)}" data-parent-index="${e.parentIndex ?? 0}"` : '';
   if (e.kind === 'path') return `<path class="${cls}"${refs} d="${e.d}" style="stroke:${e.color}"/>`;
   if (e.kind === 'stub') return `<line class="${cls} stub" x1="${S(e.x1)}" y1="${S(e.y1)}" x2="${S(e.x2)}" y2="${S(e.y2)}" style="stroke:${e.color}"/>`;
   return `<line class="${cls}"${refs} x1="${S(e.x1)}" y1="${S(e.y1)}" x2="${S(e.x2)}" y2="${S(e.y2)}" style="stroke:${e.color}"/>`;
 };
 
+const diamondPath = (x, y, r = 5) => `M ${S(x)} ${S(y-r)} L ${S(x+r)} ${S(y)} L ${S(x)} ${S(y+r)} L ${S(x-r)} ${S(y)} Z`;
 const nodeEl = (n) => {
   const cls = 'node' + (n.head ? ' head' : '') + (n.isNew ? ' new' : '') + dim(n.chain);
   const theme = currentTheme();
   const paint = theme.nodeStroke ? `stroke:${n.color};fill:${n.color}` : `fill:${n.color}`;
+  if (n.merge) return `<path class="${cls} merge-node" data-hash="${esc(n.hash)}" data-x="${S(n.x)}" data-y="${S(n.y)}" d="${diamondPath(n.x,n.y)}" style="${paint}"/>`;
   return `<circle class="${cls}" data-hash="${esc(n.hash)}" cx="${S(n.x)}" cy="${S(n.y)}" r="${theme.nodeRadius}" style="${paint}"/>`;
 };
 
 const ringEl = (r) => {
   const d = dim(r.chain);
-  return `<circle data-hash="${esc(r.hash)}" class="remote-ring${d}${r.isNew ? ' new' : ''}" cx="${S(r.x)}" cy="${S(r.y)}" r="8" style="stroke:${r.color}"/>`;
+  return `<circle data-hash="${esc(r.hash)}" class="remote-ring${d}${r.isNew ? ' new' : ''}" cx="${S(r.x)}" cy="${S(r.y)}" r="8" style="stroke:${r.color}"/>`
+    + (r.merge && !r.local ? `<path class="merge-node remote-merge${d}" data-hash="${esc(r.hash)}" data-x="${S(r.x)}" data-y="${S(r.y)}" d="${diamondPath(r.x,r.y)}" style="stroke:${r.color};fill:none"/>` : '');
 };
 
 // 竖版：长分支名在窄条右缘会被 SVG 裁掉，渲染后按实际宽度平移回可视区；
@@ -771,12 +783,14 @@ function fitHorizontalChips(svgW) {
   }
 }
 
-// Keep only the short tick at the actual branch tip, not a label leader.
-function placeRefTicks() {
+// Only draw at the actual branch tip, never at a displaced label. The
+// right-pointing isosceles triangle fits inside an r=8 remote ring; a
+// smaller one preserves the diamond silhouette if the tip is a merge.
+function placeRefTipTriangles() {
   const chips = $('#chips');
   if (!chips || !lastLayout) return;
-  chips.querySelectorAll('.ref-tip').forEach(el => el.remove());
-  const drawn = new Set(), ticks = [];
+  chips.querySelectorAll('.ref-tip-triangle').forEach(el => el.remove());
+  const drawn = new Set(), triangles = [];
   for (const label of chips.querySelectorAll('text.chip[data-hash]')) {
     const hash = label.dataset.hash;
     if (!hash || drawn.has(hash) || !label.getBoundingClientRect().width) continue;
@@ -784,14 +798,15 @@ function placeRefTicks() {
       : lastLayout.remoteRings.find(r => r.hash === hash);
     if (!tip) continue;
     drawn.add(hash);
-    const d = isH() ? `M ${S(tip.x)} ${S(tip.y - 6)} V ${S(tip.y + 6)}`
-      : `M ${S(tip.x - 6)} ${S(tip.y)} H ${S(tip.x + 6)}`;
-    ticks.push(`<path class="ref-tip${dim(label.dataset.chain)}" data-hash="${esc(hash)}" data-tip-x="${S(tip.x)}" data-tip-y="${S(tip.y)}" d="${d}" style="stroke:${label.style.fill}"/>`);
+    const merge = lastLayout.commits.find(c => c.hash === hash)?.parents?.length > 1;
+    const radius = merge ? 3.3 : 6.5, half = radius / 2, height = radius * Math.sqrt(3) / 2;
+    const d = `M ${S(tip.x + radius)} ${S(tip.y)} L ${S(tip.x - half)} ${S(tip.y - height)} L ${S(tip.x - half)} ${S(tip.y + height)} Z`;
+    const solid = lastLayout.localReach.has(hash);
+    triangles.push(`<path class="ref-tip-triangle${dim(label.dataset.chain)}" data-hash="${esc(hash)}" data-tip-x="${S(tip.x)}" data-tip-y="${S(tip.y)}" d="${d}" style="stroke:${label.style.fill};fill:${solid ? 'var(--bg)' : label.style.fill}"/>`);
   }
-  chips.insertAdjacentHTML('afterbegin', ticks.join(''));
+  chips.insertAdjacentHTML('afterbegin', triangles.join(''));
 }
 
-// 合并后的远端名字可能比右侧预留（TAIL_H）更宽；按实际渲染宽度把 SVG 向右扩一点，
 // 避免最后一个名字被画布裁掉。只加尾部空白，不改任何坐标。
 function expandSvgForChips(svgW, svgH) {
   const svg = $('#canvas');
@@ -944,6 +959,13 @@ function render(data) {
   $('#frontDots').innerHTML = nodeHtml;
   $('#rings').innerHTML = ringsHtml;
   $('#panels').innerHTML = panelHtml;
+  const sharedHtml = [];
+  for (const hash of sharedMarkers(L.commits, L.continuation.shared)) {
+    const point = L.laneOf.has(hash) ? L.pt(hash) : L.remoteRings.find(r => r.hash === hash);
+    if (!point) continue;
+    sharedHtml.push(`<text class="shared-node${dim(L.chainOf.get(hash))}" data-hash="${esc(hash)}" x="${S(point.x + 11)}" y="${S(point.y - 8)}" text-anchor="middle">共</text>`);
+  }
+  $('#sharedNodes').innerHTML = sharedHtml.join('');
 
   // rebase / cherry-pick 副本：Git 不保留旧提交到新提交的关系，用
   // author time + 作者 + 标题 配对“同一改动、不同 hash”的提交。
@@ -1043,16 +1065,12 @@ function render(data) {
     const aliases = aliasHeads.map((l) => l.name);
     // 当前分支可能是同一尖端上的别名（如 main · dev），也要标在当前 chip 上
     const isCur = head.name === L.current || aliases.includes(L.current);
-    const sync = branchSummary(head);
-    const syncText = Number.isInteger(head.ahead) && Number.isInteger(head.behind) ? sync : (head.upstream ? sync : '');
-    const aliasTxt = (syncText ? `<tspan class="chip-count" dx="7">${esc(syncText)}</tspan>` : '')
-      + (aliases.length ? `<tspan class="chip-count" dx="7">· ${esc(aliases.join(' · '))}</tspan>` : '');
+    const aliasTxt = aliases.length ? `<tspan class="chip-count" dx="7">? ${esc(aliases.join(' ? '))}</tspan>` : '';
     const color = L.chainColorOf(head.hash);
     const chainId = L.chainOf.get(head.hash);
     const theme = currentTheme();
     const labelW = textPx(splitName(head.name).filter(Boolean).join('/'), theme.chipFont)
       + (aliases.length ? 7 + textPx('· ' + aliases.join(' · '), theme.chipCountFont) : 0)
-      + (syncText ? 7 + textPx(syncText, theme.chipCountFont) : 0)
       + (isCur ? 30 : 0);
     // 标签锚定真实本地提交；避让只能改变文字位置，不能改变分支含义。
     const labelT = t; // A local branch label stays at its actual tip, not its upstream tip.
@@ -1179,7 +1197,7 @@ function render(data) {
     placeHorizontalCones();
   }
 
-  placeRefTicks();
+  placeRefTipTriangles();
 
   const tagsAt = (hash) => (tagByHash.get(hash) || []).join(', ');
   const hits = [];
@@ -1303,7 +1321,14 @@ function tlSeek(clientX, clientY) {
 }
 
 function hitEl(x, y, commit, tag, chain, tags) {
-  return `<span class="hit" style="left:${S(x)}px;top:${S(y)}px" data-hash="${esc(commit.hash)}" data-chain="${esc(chain || '')}" data-subject="${esc(commit.subject || '(无提交信息)')}" data-time="${commit.time}" data-tag="${tag}" data-tags="${esc(tags || '')}"></span>`;
+  const shared = lastLayout?.continuation.shared.get(commit.hash);
+  const parents = commit.parents || [];
+  const details = [];
+  if (parents.length > 1) details.push('合并提交 · ' + parents.length + ' 个父提交：' + parents.map(h=>h.slice(0,7)).join('、'));
+  if (shared?.paths.length > 1) details.push('当前更新路径共用：' + shared.paths.join('、'));
+  if (shared?.localRefs.length > 1) details.push('同点本地分支：' + shared.localRefs.join('、'));
+  if (shared?.remoteRefs.length > 1) details.push('同点远端分支：' + shared.remoteRefs.join('、'));
+  return `<span class="hit" style="left:${S(x)}px;top:${S(y)}px" data-hash="${esc(commit.hash)}" data-chain="${esc(chain || '')}" data-subject="${esc(commit.subject || '(无提交信息)')}" data-time="${commit.time}" data-tag="${tag}" data-tags="${esc(tags || '')}" data-relations="${esc(details.join('\n'))}"></span>`;
 }
 
 // —— 提交详情卡 ——
@@ -1443,7 +1468,8 @@ function bindUi() {
     const d = new Date(Number(el.dataset.time) * 1000);
     const when = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     const tagLine = el.dataset.tags ? `<em>tag: ${esc(el.dataset.tags)}</em>` : '';
-    tip.innerHTML = `<b>${esc(el.dataset.tag)} · ${esc(el.dataset.hash.slice(0, 7))}</b><span>${esc(el.dataset.subject)}</span><em>${when}</em>${tagLine}<em>双击查看详情</em>`;
+    const relations = (el.dataset.relations || '').split('\n').filter(Boolean).map(text=>`<em class="relation-detail">${esc(text)}</em>`).join('');
+    tip.innerHTML = `<b>${esc(el.dataset.tag)} · ${esc(el.dataset.hash.slice(0, 7))}</b><span>${esc(el.dataset.subject)}</span><em>${when}</em>${relations}${tagLine}<em>双击查看详情</em>`;
     tip.hidden = false;
     const rect = el.getBoundingClientRect();
     const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -1768,9 +1794,9 @@ function setMode(mode) {
       if (expandedW) lastLayout.svgW = expandedW;
     }
     placeHorizontalCones();
-    placeRefTicks();
+    placeRefTipTriangles();
   });
-  else if (lastLayout) requestAnimationFrame(() => { fitVerticalChips(lastLayout.svgW); placeRefTicks(); });
+  else if (lastLayout) requestAnimationFrame(() => { fitVerticalChips(lastLayout.svgW); placeRefTipTriangles(); });
 }
 
 function syncStyleButton() {
