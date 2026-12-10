@@ -413,6 +413,20 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   };
   const order = chains.filter((ch) => ch.commits.length)
     .sort((a, b) => rankOf(a) - rankOf(b) || chainT.get(a.id).lo - chainT.get(b.id).lo);
+  // A merge's distinct parent chains must never reuse its destination lane,
+  // even when their time ranges do not overlap. Otherwise a second-parent
+  // merge looks like an ordinary straight continuation (PaperCraft: 8296 -> a0dd).
+  const mergeConflicts = new Map();
+  for (const c of commits) {
+    if (c.parents.length < 2) continue;
+    const ids = [...new Set([c.hash, ...c.parents.filter(p => inWin.has(p))].map(hash => chainOf.get(hash)).filter(Boolean))];
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+      for (const [a, b] of [[ids[i], ids[j]], [ids[j], ids[i]]]) {
+        if (!mergeConflicts.has(a)) mergeConflicts.set(a, new Set());
+        mergeConflicts.get(a).add(b);
+      }
+    }
+  }
   const laneRanges = [];
   const laneOfChain = new Map();
   const exclusiveLanes = new Set();
@@ -426,7 +440,8 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     let lane = 0;
     while (true) {
       const overlap = laneRanges[lane] && laneRanges[lane].some(([a, b]) => loEdge < b && hiEdge > a);
-      const blocked = !exclusive && exclusiveLanes.has(lane);
+      const blocked = (!exclusive && exclusiveLanes.has(lane))
+        || [...(mergeConflicts.get(ch.id) || [])].some(id => laneOfChain.get(id) === lane);
       if (!overlap && !blocked) break;
       lane++;
     }
@@ -748,23 +763,25 @@ function fitVerticalChips(svgW) {
 function fitHorizontalChips(svgW) {
   if (!svgW) return;
   const svg = $('#canvas');
-  const bounds = svg ? svg.getBoundingClientRect() : null;
   const items = [];
   for (const t of document.querySelectorAll('#chips text.chip:not(.merge-label)')) {
     if (getComputedStyle(t).display === 'none') continue;
     t.removeAttribute('transform');
     const r = t.getBoundingClientRect();
     if (!r.width) continue;
-    items.push({ t, current: t.classList.contains('current'), left: r.left, right: r.right, top: r.top, bottom: r.bottom, dx: 0 });
+    const primary = t.classList.contains('chip-local') && /^(main|master)$/.test(t.dataset.refName);
+    items.push({ t, current: t.classList.contains('current'), primary, left: r.left, right: r.right, top: r.top, bottom: r.bottom, dx: 0 });
   }
-  // 当前分支的名字钉在尖端，优先放；其余名字再按从左到右避让，避免把当前分支挤离尖端
-  items.sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0) || a.left - b.left || a.top - b.top);
+  // Pin the current and main labels first; displace secondary branch names
+  // rather than detaching the main label from its actual tip.
+  items.sort((a, b) => (b.current ? 2 : b.primary ? 1 : 0) - (a.current ? 2 : a.primary ? 1 : 0) || a.left - b.left || a.top - b.top);
   const placed = [];
   for (const it of items) {
     for (const p of placed) {
-      // 文字包围盒的行高比字形大一圈；竖向只有真正叠在一起才处理
+      // Lifted and centered labels can still share 8px of glyph height.
+      // Even a small actual box intersection is a visible collision.
       const oy = Math.min(it.bottom, p.bottom) - Math.max(it.top, p.top);
-      if (oy <= 12) continue;
+      if (oy <= 1) continue;
       // 同一行内保证名字之间至少留 8px 空隙
       if (it.left >= p.right + 8 || it.right <= p.left - 8) continue;
       // 给当前分支右侧的锥形标记留出位置
@@ -773,14 +790,10 @@ function fitHorizontalChips(svgW) {
     }
     placed.push(it);
   }
-  const margin = 3;
-  const rightLimit = bounds ? bounds.right - margin : Infinity;
-  for (const it of items) {
-    if (it.dx <= 0) continue;
-    // 以 SVG 右缘为限，避免让位后反被裁掉
-    const dx = Math.min(it.dx, Math.max(0, rightLimit - it.right));
-    if (dx > 0) it.t.setAttribute('transform', `translate(${S(dx)} 0)`);
-  }
+  // Do not clamp to the old SVG edge: expandSvgForChips grows the scrollable
+  // canvas after collision resolution. Clamping here restored the overlap.
+  for (const it of items) if (it.dx > 0)
+    it.t.setAttribute('transform', `translate(${S(it.dx)} 0)`);
 }
 
 // Keep only the short tick at the actual branch tip, not a label leader.
@@ -1024,7 +1037,7 @@ function render(data) {
       // 分支名默认压在车道线上；若右侧还有线延续，抬到线上方，避免把线切断
       const baseY = lift ? y - 10 : y + 6.5;
       // 横版当前分支的锥形标记在渲染后按文本宽度放置（placeHorizontalCones）
-      return `<text class="${cls}" data-chain="${esc(chainId)}" data-hash="${esc(hash)}" x="${S(x + 22)}" y="${S(baseY)}" style="fill:${color}">${esc(text)}${extraHtml}</text>`;
+      return `<text class="${cls}" data-chain="${esc(chainId)}" data-hash="${esc(hash)}" data-ref-name="${esc(text)}" x="${S(x + 22)}" y="${S(baseY)}" style="fill:${color}">${esc(text)}${extraHtml}</text>`;
     }
     const rows = lines.map((part, i) => (i === 0 ? part : '/' + part));
     const topBaseline = y - 16 - Math.max(0, rows.length - 1) * 28;
@@ -1060,7 +1073,7 @@ function render(data) {
     const aliases = aliasHeads.map((l) => l.name);
     // 当前分支可能是同一尖端上的别名（如 main · dev），也要标在当前 chip 上
     const isCur = head.name === L.current || aliases.includes(L.current);
-    const aliasTxt = aliases.length ? `<tspan class="chip-count" dx="7">? ${esc(aliases.join(' ? '))}</tspan>` : '';
+    const aliasTxt = aliases.length ? `<tspan class="chip-count" dx="7">· ${esc(aliases.join(' · '))}</tspan>` : '';
     const color = L.chainColorOf(head.hash);
     const chainId = L.chainOf.get(head.hash);
     const theme = currentTheme();
@@ -1504,6 +1517,13 @@ function bindUi() {
     setFocus(focusChain === id ? null : id);
   });
 
+  // Capture clicks so controls that stop bubbling (e.g. the repo picker) still
+  // dismiss the legend when clicked outside it.
+  document.addEventListener('click', (e) => {
+    const key = $('#graph-key');
+    if (key?.open && !key.contains(e.target)) key.open = false;
+  }, true);
+
   document.addEventListener('click', (e) => {
     const d = $('#detail');
     if (d && !d.hidden) {
@@ -1543,6 +1563,7 @@ function bindUi() {
       tip.hidden = true;
       const d = $('#detail'); if (d) d.hidden = true;
       const menu = document.getElementById('repo-menu'); if (menu) menu.hidden = true;
+      const key = $('#graph-key'); if (key) key.open = false;
     } else if (e.key === 'End') {
       lastUserScroll = -Infinity;
       if (lastData) render(lastData);
@@ -1840,7 +1861,7 @@ function updateRemoteStatus(data) {
     badge.textContent = '无可检查远端'; badge.dataset.state = 'unknown';
     badge.title = '没有远程仓库，或所有远程仓库均设置为跳过 fetch。';
   } else {
-    badge.textContent = `远端 ${stamp(state.checkedAt)}`; badge.dataset.state = 'ok';
+    badge.textContent = '远端已检查'; badge.dataset.state = 'ok';
     badge.title = `最近成功检查：${new Date(state.checkedAt).toLocaleString()}。圆圈表示该远端快照已包含提交；不是推送按钮。`;
   }
 }

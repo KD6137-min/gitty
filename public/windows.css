@@ -32,5 +32,5 @@ html.tauri-windows[data-orient="h"] .scroll::-webkit-scrollbar-thumb {
   border-radius: 8px;
 }
 
-.remote-status { font: 11px var(--font-mono); color: var(--muted); white-space: nowrap; cursor: help; }
+.remote-status { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .remote-status[data-state="error"] { color: var(--red); }

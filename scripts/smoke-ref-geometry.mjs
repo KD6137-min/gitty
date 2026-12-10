@@ -55,7 +55,20 @@ try{
      if(!pos.has(c.hash)||c.parents.length<2)continue;
      if(document.querySelectorAll(`#frontDots .merge-node[data-hash="${c.hash}"],#rings .merge-node[data-hash="${c.hash}"]`).length!==1)errors.push('missing/duplicate merge diamond '+c.hash);
    }
+   // Different branches meeting at a real merge may not masquerade as one straight lane.
+   for(const c of L.commits){
+     if(c.parents.length<2 || !L.laneOf.has(c.hash))continue;
+     for(const p of c.parents){
+       if(!L.laneOf.has(p)||L.chainOf.get(c.hash)===L.chainOf.get(p))continue;
+       if(L.laneOf.get(c.hash)===L.laneOf.get(p))errors.push('cross-chain merge shares lane '+p.slice(0,7)+' -> '+c.hash.slice(0,7));
+     }
+   }
    const labels=[...document.querySelectorAll('#chips text.chip[data-hash]')].filter(e=>e.getBoundingClientRect().width);
+   if(document.documentElement.dataset.orient==='h')for(let i=0;i<labels.length;i++)for(let j=i+1;j<labels.length;j++){
+     const a=labels[i].getBoundingClientRect(),b=labels[j].getBoundingClientRect();
+     if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>2 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1.5)
+       errors.push('horizontal labels overlap '+labels[i].dataset.hash.slice(0,7)+' '+labels[j].dataset.hash.slice(0,7));
+   }
    for(const label of labels){
     const hash=label.dataset.hash;if(!hash)continue;
     const clone=label.cloneNode(true);clone.querySelectorAll('title').forEach(e=>e.remove());
@@ -83,6 +96,12 @@ try{
    if(orient==='h' && result.lanes>1 && (result.lanes-1)*24 <= result.viewportH-88) assert.ok(result.svgH <= result.viewportH+.1, 'avoidable vertical scroll '+JSON.stringify(result));
    if(orient==='h'&&!fold)await page.screenshot({path:join(out,`actual-${mode}.png`)});
  }
+ // The popover is transient, and successful remote checking must not leave a clock next to it.
+ await page.locator('#graph-key summary').click();
+ assert.equal(await page.locator('#graph-key').evaluate(e=>e.open),true);
+ await page.locator('#repo').click();
+ assert.equal(await page.locator('#graph-key').evaluate(e=>e.open),false);
+ assert.doesNotMatch(await page.locator('#remote-status').textContent(),/\d{1,2}:\d{2}/);
  // Merge second parent is published via a different remote; remote tips share
  // ancestry but must never project that ancestry onto each other's lanes.
  const fixture={ok:true,repo:'geometry-fixture',tags:[],status:{},commits:[
