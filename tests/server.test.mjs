@@ -63,6 +63,26 @@ test('desktop service integration', { timeout: 60000 }, async t => {
     });
     assert.equal(status, 401);
   });
+  await t.test('split panes keep graph, selection and commit details isolated', async () => {
+    const second = join(root, 'second-repo'); mkdirSync(second);
+    const otherGit = (...args) => execFileSync(gitExe, ['-C', second, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+    otherGit('init', '-b', 'main');otherGit('config', 'user.name', 'Second Repo');otherGit('config', 'user.email', 'second@example.invalid');
+    writeFileSync(join(second, 'second.txt'), 'second\n');otherGit('add', '.');otherGit('commit', '-m', 'second commit');
+    const otherHash = otherGit('rev-parse', 'HEAD');
+    const select = await (await api('/api/repo?pane=right', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: second }) })).json();
+    assert.equal(basename(select.repo), basename(second));
+    assert.equal((await graph()).repo, repo);
+    const right = await (await api('/api/graph?pane=right')).json();
+    assert.equal(right.repo, select.repo);assert.equal(right.commits[0].hash, otherHash);
+    assert.equal((await (await api('/api/repos?pane=right')).json()).current, select.repo);
+    assert.equal((await (await api('/api/repos?pane=left')).json()).current, repo);
+    assert.equal((await (await api('/api/commit/' + otherHash + '?pane=right')).json()).hash, otherHash);
+    assert.equal((await (await api('/api/commit/' + otherHash)).json()).ok, false);
+    assert.equal((await (await api('/api/fetch?pane=right', { method: 'POST' })).json()).repo, select.repo);
+    assert.deepEqual(JSON.parse(readFileSync(join(dataDir, '.split-repos.json'))), { left: repo, right: select.repo });
+    assert.equal((await api('/split.html')).status, 200);
+    assert.equal((await api('/split.js')).status, 200);
+  });
   await t.test('fetch API returns repository-scoped results without remotes', async () => {
     const result = await (await api('/api/fetch', { method: 'POST' })).json();
     assert.equal(result.ok, true); assert.equal(result.repo, repo); assert.deepEqual(result.remotes, []);

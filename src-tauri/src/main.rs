@@ -875,7 +875,8 @@ fn main() {
             app.manage(ServerProcess(std::sync::Mutex::new(server)));
 
             // 界面用 Tauri 内置资源加载（本地来源，IPC 命令可用）
-            let url = WebviewUrl::App("index.html".into());
+            let page = if cfg!(windows) { "split.html" } else { "index.html" };
+            let url = WebviewUrl::App(page.into());
             #[allow(unused_mut)]
             let mut builder = WebviewWindowBuilder::new(app, "main", url)
                 .title("Gitty")

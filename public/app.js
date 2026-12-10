@@ -11,7 +11,11 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const S = (v) => Number(v).toFixed(1);
 
-const isTauri = !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
+const params = new URLSearchParams(location.search);
+const embedded = params.get('embedded') === '1' && window.parent !== window;
+const pane = embedded && params.get('pane') === 'right' ? 'right' : 'left';
+if (embedded) document.documentElement.classList.add('embedded');
+const isTauri = !embedded && !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
 if (isTauri) {
   document.documentElement.classList.add('tauri');
   // macOS vibrancy 视图圆角为 16，页面叠加层同步圆角，避免四角露出深色方块
@@ -22,20 +26,32 @@ if (isTauri) {
 }
 // Tauri 内置资源来源需要显式指向本地 Node 服务；浏览器里用同源
 const invoke = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
-const connection = isTauri
+const connection = embedded ? await new Promise(resolveConnection => {
+  const timeout = setTimeout(() => resolveConnection({ error: 'Pane connection timed out' }), 10000);
+  const receive = event => {
+    if (event.source !== window.parent || event.data?.type !== 'gitty-pane-connection') return;
+    const candidate = event.data.connection;
+    if (!candidate || new URL(candidate.url).origin !== location.origin) return;
+    clearTimeout(timeout);window.removeEventListener('message', receive);resolveConnection(candidate);
+  };
+  window.addEventListener('message', receive);
+  window.parent.postMessage({ type: 'gitty-pane-ready', pane }, '*');
+}) : isTauri
   ? await invoke('get_server_connection').catch(error => ({ error: String(error) }))
   : { url: '', token: '' };
 const API = connection.url || '';
 function apiFetch(url, options = {}) {
   if (connection.error) return Promise.reject(new Error(`本地服务启动失败：${connection.error}`));
-  return fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(30000),
+  const target = new URL(url, API || location.origin);
+  if (target.pathname.startsWith('/api/')) target.searchParams.set('pane', pane);
+  return fetch(target, { ...options, signal: options.signal || AbortSignal.timeout(30000),
     headers: { ...options.headers, ...(connection.token ? { 'X-Gitty-Token': connection.token } : {}) } }).then(response => {
       if (!response.ok) throw new Error(`本地服务请求失败（HTTP ${response.status}）`);
       return response;
     });
 }
 
-const qsOrient = new URLSearchParams(location.search).get('orient');
+const qsOrient = embedded ? 'h' : new URLSearchParams(location.search).get('orient');
 let orientation = qsOrient === 'v' || qsOrient === 'h'
   ? qsOrient
   : (localStorage.getItem('gitty-orient') === 'v' ? 'v' : 'h');
@@ -1594,6 +1610,9 @@ function bindUi() {
     }
   });
 
+  if (isTauri && document.documentElement.classList.contains('tauri-windows')) {
+    $('#split-toggle')?.addEventListener('click', () => { location.href = '/split.html'; });
+  }
   // 仓库切换
   const repoMenu = $('#repo-menu');
   const openMenu = async () => {
@@ -1646,9 +1665,20 @@ function bindUi() {
           || (window.__TAURI__ && (window.__TAURI__.core?.invoke || window.__TAURI__.invoke));
         if (inv) picked = await inv('plugin:dialog|open', { options });
       }
+      if (embedded) picked = await new Promise((resolvePick, rejectPick) => {
+        const requestId = Math.random().toString(36).slice(2);
+        const timer = setTimeout(() => { window.removeEventListener('message', receivePick); rejectPick(Error('File picker timed out')); }, 30000);
+        const receivePick = event => {
+          if (event.source !== window.parent || event.data?.type !== 'gitty-pane-picked' || event.data.requestId !== requestId) return;
+          clearTimeout(timer); window.removeEventListener('message', receivePick);
+          if (event.data.error) rejectPick(Error(event.data.error)); else resolvePick(event.data.path);
+        };
+        window.addEventListener('message', receivePick);
+        window.parent.postMessage({ type: 'gitty-pane-browse', pane, requestId, options }, '*');
+      });
       const path = Array.isArray(picked) ? picked[0] : picked;
       if (typeof path === 'string' && path) switchRepo(path);
-      else if (!isTauri) {
+      else if (!isTauri && !embedded) {
         $('#repo-path').focus();
         showNotice('浏览器版请手动输入仓库路径');
       }
@@ -1779,6 +1809,7 @@ function updateOrientButton() {
 }
 function setOrientation(next) {
   orientation = next;
+  if (embedded) return;
   try { localStorage.setItem('gitty-orient', next); } catch {}
   document.documentElement.dataset.orient = next;
   placeTimeline();

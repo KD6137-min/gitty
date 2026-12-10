@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gitty | Two repositories</title><style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#1e1e1b;color:#ede9de;font:12px system-ui,"Microsoft YaHei",sans-serif}
+body{display:flex;flex-direction:column}header{height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 13px;background:#252622;border-bottom:1px solid #48483d;cursor:grab;user-select:none}
+header strong{letter-spacing:.16em;font-size:11px}header span{color:#b4b7aa}header button{margin-left:auto;background:#34352f;color:#ede9de;border:1px solid #74776a;border-radius:5px;padding:3px 10px;cursor:pointer;font:inherit}
+.panes{display:flex;min-height:0;flex:1}.pane{position:relative;flex:none;min-width:0;overflow:hidden}.pane iframe{border:0;width:100%;height:100%;display:block}
+.divider{width:7px;flex:none;cursor:col-resize;background:#575a50;touch-action:none;outline:none}.divider:hover,.divider:focus-visible{background:#e6ac63}
+#error{padding:18px;color:#ff8e76}
+</style></head><body>
+<header data-tauri-drag-region><strong>GITTY</strong><span>2 REPOS</span><button id="single" type="button" data-tauri-drag-region="false">&#21333;&#20179;&#27169;&#24335;</button></header>
+<div class="panes" id="panes"><div class="pane" id="left-pane"><iframe id="left" title="Left repository"></iframe></div><div class="divider" id="divider" role="separator" tabindex="0" aria-label="Resize repository panels" aria-orientation="vertical" data-tauri-drag-region="false"></div><div class="pane" id="right-pane"><iframe id="right" title="Right repository"></iframe></div></div>
+<script type="module" src="/split.js"></script></body></html>

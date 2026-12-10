@@ -27,6 +27,26 @@ const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const DATA_DIR = process.env.GITTY_DATA_DIR || import.meta.dirname;
 try { mkdirSync(DATA_DIR, { recursive: true }); } catch { /* 忽略 */ }
 const RECENT_FILE = join(DATA_DIR, '.recent-repos.json');
+const PANE_FILE = join(DATA_DIR, '.split-repos.json');
+function savedPanes() {
+  if (!desktop) return {};
+  try {
+    const saved = JSON.parse(readFileSync(PANE_FILE, 'utf8'));
+    return Object.fromEntries(['left', 'right'].filter(p => typeof saved[p] === 'string'
+      && existsSync(join(saved[p], '.git'))).map(p => [p, resolve(saved[p])]));
+  } catch { return {}; }
+}
+const initialPanes = savedPanes();
+// On upgrade, migrate the previously selected repository instead of showing the installation directory.
+const initialRecent = desktop ? readRecent() : [];
+root = initialPanes.left || initialRecent[0] || root;
+let rightRoot = initialPanes.right || initialRecent.find(repo => repo !== root) || root;
+function paneRepo(pane) { return pane === 'right' ? rightRoot : root; }
+function persistPanes() {
+  if (!desktop) return;
+  try { writeFileSync(PANE_FILE, JSON.stringify({ left: root, right: rightRoot }, null, 2)); } catch {}
+}
+
 let revision = 0;
 
 function readRecent() {
@@ -84,12 +104,14 @@ async function git(args, repo = root) {
 
 
 const runGit = git;
-let graphCache = null;
-async function graph() {
-  const key = `${root}\0${revision}`;
-  if (graphCache?.key === key && Date.now() - graphCache.time < 1500) return graphCache.promise;
-  const promise = readGraph(root, revision);
-  graphCache = { key, time: Date.now(), promise };
+const graphCache = new Map();
+async function graph(repo = root) {
+  const key = `${repo}\0${revision}`;
+  const cached = graphCache.get(key);
+  if (cached && Date.now() - cached.time < 1500) return cached.promise;
+  const promise = readGraph(repo, revision);
+  if (graphCache.size > 8) graphCache.clear();
+  graphCache.set(key, { time: Date.now(), promise });
   return promise;
 }
 async function readGraph(repo, snapshotRevision) {
@@ -170,6 +192,7 @@ async function handleRequest(req, res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,X-Gitty-Token');
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
   const url = new URL(req.url, 'http://localhost');
+  const pane = url.searchParams.get('pane') === 'right' ? 'right' : 'left';
   if (apiToken && url.pathname.startsWith('/api/') && req.headers['x-gitty-token'] !== apiToken) {
     res.writeHead(401); res.end('Unauthorized'); return;
   }
@@ -185,11 +208,11 @@ async function handleRequest(req, res) {
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(await graph()));
+    res.end(JSON.stringify(await graph(paneRepo(pane))));
     return;
   }
   if (url.pathname === '/api/repos' && req.method === 'GET') {
-    json(res, { ok: true, current: root, recent: readRecent() });
+    json(res, { ok: true, current: paneRepo(pane), recent: readRecent() });
     return;
   }
   if (url.pathname === '/api/repo' && req.method === 'POST') {
@@ -203,25 +226,27 @@ async function handleRequest(req, res) {
       const { stdout } = await exec(gitBinary, ['-C', target, '-c', `safe.directory=${target}`, 'rev-parse', '--show-toplevel'], { windowsHide: true, env: gitEnv, timeout: 15000 });
       const top = stdout.trim();
       if (!top) throw new Error('不是 git 仓库');
-      root = resolve(top);
-      addRecent(root);
-      startWatch();
+      const selected = resolve(top);
+      if (pane === 'right') rightRoot = selected;
+      else { root = selected; startWatch(); }
+      addRecent(selected);
+      persistPanes();
       revision += 1;
-      json(res, { ok: true, repo: root });
+      json(res, { ok: true, repo: selected });
     } catch (error) {
       json(res, { ok: false, error: `无法打开仓库：${error.message}` });
     }
     return;
   }
   if (url.pathname === '/api/fetch' && req.method === 'POST') {
-    const repo = root; // A repository switch must not redirect an in-flight fetch.
+    const repo = paneRepo(pane); // A repository switch must not redirect an in-flight fetch.
     try {
       const result = await fetchRepository({ gitBinary, repo, env: gitEnv });
       remoteSync.set(repo, { checkedAt: Date.now(), ok: result.ok,
         lastSuccessAt: result.ok && result.remotes?.some(r => !r.skipped) ? Date.now() : remoteSync.get(repo)?.lastSuccessAt || null,
         error: result.error || '', remotes: result.remotes });
       if (remoteSync.size > 32) remoteSync.delete(remoteSync.keys().next().value);
-      if (root === repo) revision += 1; // Also refresh partial multi-remote success.
+      revision += 1; // Refresh both panes after a partial or complete fetch.
       json(res, { ...result, repo });
     } catch (error) {
       remoteSync.set(repo, { checkedAt: Date.now(), ok: false, lastSuccessAt: remoteSync.get(repo)?.lastSuccessAt || null, error: fetchError(error) });
@@ -237,7 +262,7 @@ async function handleRequest(req, res) {
       return;
     }
     try {
-      const repo = root;
+      const repo = paneRepo(pane);
       const git = args => runGit(args, repo);
       const meta = await git(['show', '-s', '--format=%H%x00%an%x00%ae%x00%ct%x00%s%x00%b', hash]);
       const [full, author, email, time, subject, body] = meta.split('\0');

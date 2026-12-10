@@ -1,6 +1,6 @@
 [package]
 name = "gitty"
-version = "1.2.10"
+version = "1.2.11"
 description = "Gitty branch radar"
 edition = "2021"
 
