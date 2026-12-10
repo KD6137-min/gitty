@@ -2,12 +2,38 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gitty | Two repositories</title><style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#1e1e1b;color:#ede9de;font:12px system-ui,"Microsoft YaHei",sans-serif}
-body{display:flex;flex-direction:column}header{height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 13px;background:#252622;border-bottom:1px solid #48483d;cursor:grab;user-select:none}
-header strong{letter-spacing:.16em;font-size:11px}header span{color:#b4b7aa}header button{margin-left:auto;background:#34352f;color:#ede9de;border:1px solid #74776a;border-radius:5px;padding:3px 10px;cursor:pointer;font:inherit}
-.panes{display:flex;min-height:0;flex:1}.pane{position:relative;flex:none;min-width:0;overflow:hidden}.pane iframe{border:0;width:100%;height:100%;display:block}
+body{display:flex;flex-direction:column}header{height:38px;flex:none;display:flex;align-items:center;gap:9px;padding:0 10px;background:#252622;border-bottom:1px solid #48483d;cursor:grab;user-select:none;white-space:nowrap}
+header strong{letter-spacing:.15em;font-size:11px;margin-right:4px}header button,header summary{cursor:pointer;font:inherit;color:#e9e6db;background:#34352f;border:1px solid #666a60;padding:5px 10px;border-radius:5px;height:28px;line-height:17px}
+header button:hover,header summary:hover{background:#484a40}header button.on{color:#191a17;background:#eae6d9;border-color:#eae6d9}header button.busy{opacity:.55;pointer-events:none}
+.group{display:flex;align-items:center;gap:2px}.group button:first-child{border-radius:15px 3px 3px 15px}.group button:last-child{border-radius:3px 15px 15px 3px}
+.spacer{flex:1;min-width:5px}.shortcuts{color:#aaa99d;display:flex;align-items:center;gap:5px;font-size:11px}.shortcuts kbd{font:600 10px ui-monospace,Consolas,monospace;color:#e8e3d7;border:1px solid #666a60;padding:1px 4px;border-radius:3px}
+#health{color:#aeb2a5;font:11px ui-monospace,Consolas,monospace}#health[data-state="error"]{color:#ff8e76}
+#graph-key{position:relative;cursor:default}#graph-key summary{list-style:none}#graph-key summary::-webkit-details-marker{display:none}
+.graph-key-body{position:absolute;top:34px;right:0;z-index:20;width:310px;padding:11px;background:#292a26;border:1px solid #666a60;box-shadow:0 8px 25px #000a;white-space:normal;line-height:1.65;display:grid;gap:4px}
+html[data-style="bauhaus"],html[data-style="bauhaus"] body{background:#f2eee3;color:#151515}
+html[data-style="bauhaus"] header{background:#f2eee3;border-bottom:2px solid #151515}
+html[data-style="bauhaus"] header button,html[data-style="bauhaus"] header summary{background:#f2eee3;color:#151515;border:1px solid #151515;border-radius:0;font-weight:700}
+html[data-style="bauhaus"] header button.on{background:#f2c300;color:#151515}
+html[data-style="bauhaus"] .group button{border-radius:0}
+html[data-style="bauhaus"] .shortcuts,html[data-style="bauhaus"] #health{color:#494338}
+html[data-style="bauhaus"] .shortcuts kbd{color:#151515;border-color:#151515}
+html[data-style="bauhaus"] .graph-key-body{background:#f2eee3;color:#151515;border:2px solid #151515}
+html[data-style="bauhaus"] .divider{background:#151515}
+.panes{display:flex;min-height:0;flex:1}.pane{position:relative;flex:none;min-width:0;min-height:0;overflow:hidden}.pane iframe{border:0;width:100%;height:100%;display:block}
 .divider{width:7px;flex:none;cursor:col-resize;background:#575a50;touch-action:none;outline:none}.divider:hover,.divider:focus-visible{background:#e6ac63}
+.panes.vertical{flex-direction:column}.panes.vertical .divider{width:100%;height:7px;cursor:row-resize}
 #error{padding:18px;color:#ff8e76}
+@media(max-width:750px){.shortcuts{display:none}header{gap:5px;padding:0 5px}header strong{margin:0}header button,header summary{padding:5px 7px}}
 </style></head><body>
-<header data-tauri-drag-region><strong>GITTY</strong><span>2 REPOS</span><button id="single" type="button" data-tauri-drag-region="false">&#21333;&#20179;&#27169;&#24335;</button></header>
-<div class="panes" id="panes"><div class="pane" id="left-pane"><iframe id="left" title="Left repository"></iframe></div><div class="divider" id="divider" role="separator" tabindex="0" aria-label="Resize repository panels" aria-orientation="vertical" data-tauri-drag-region="false"></div><div class="pane" id="right-pane"><iframe id="right" title="Right repository"></iframe></div></div>
+<header data-tauri-drag-region><strong>GITTY</strong>
+<div class="group" data-tauri-drag-region="false"><button id="fetch" type="button" title="同时检查左右两个仓库的远端">FETCH</button><button id="auto" type="button" title="两个仓库每 60 秒自动检查远端">AUTO</button></div>
+<div class="group" id="orientation" data-tauri-drag-region="false" role="group" aria-label="全局方向"><button type="button" data-orient="h">横</button><button type="button" data-orient="v">竖</button></div>
+<button id="style" type="button" title="切换两侧图形风格" data-tauri-drag-region="false">包豪斯</button>
+<details id="graph-key" data-tauri-drag-region="false"><summary>图例</summary><div class="graph-key-body">
+<b>节点和连线（两侧通用）</b><span>● 普通提交　◆ / ◇ 合并提交</span><span>外圆环：已包含在远端快照中</span><span>短刻度：当前视图的分支尖端</span><span>共：更新路径重叠，或多个同类分支尖端指向同一节点</span><span>实线只连接真实父子提交；交叉不代表合并，合并必须落在菱形节点。</span><span>颜色用于追踪显示路径，不表示提交仅属于该分支。</span>
+</div></details>
+<div class="shortcuts" title="T 切换当前面板视角 · F 聚焦当前分支 · R 刷新当前面板" data-tauri-drag-region="false"><kbd>T</kbd>视角<kbd>F</kbd>聚焦<kbd>R</kbd>刷新</div>
+<span id="health" role="status" aria-live="polite" title="左右仓库的远端状态"></span><span class="spacer"></span>
+<button id="single" type="button" data-tauri-drag-region="false">单仓模式</button></header>
+<div class="panes" id="panes"><div class="pane" id="left-pane"><iframe id="left" title="左侧仓库"></iframe></div><div class="divider" id="divider" role="separator" tabindex="0" aria-label="调整两个仓库区域的比例" aria-orientation="vertical" data-tauri-drag-region="false"></div><div class="pane" id="right-pane"><iframe id="right" title="右侧仓库"></iframe></div></div>
 <script type="module" src="/split.js"></script></body></html>

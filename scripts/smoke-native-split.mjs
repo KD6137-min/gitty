@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { chromium } from '../.tools/browser/node_modules/playwright/index.mjs';
 const root = resolve('.');
-const exe = resolve(process.env.GITTY_SMOKE_EXE || 'artifacts/install-smoke-1.2.11/PFiles/Gitty/gitty.exe');
+const exe = resolve(process.env.GITTY_SMOKE_EXE || 'artifacts/install-smoke-1.2.12/PFiles/Gitty/gitty.exe');
 const profile = mkdtempSync(join(tmpdir(), 'gitty-native-split-'));
 writeFileSync(join(profile, '.recent-repos.json'), JSON.stringify([root]));
 const port = await new Promise(done => {
@@ -48,15 +48,37 @@ try {
   const [repoL, repoR] = await Promise.all(['left','right'].map(async pane =>
     (await (await fetch(connection.url + `/api/repos?pane=${pane}`, { headers: header })).json()).current));
   assert.equal(resolve(repoL), root); assert.equal(resolve(repoR), demo);
-  await right.locator('#fetch').click();
-  await page.waitForTimeout(700);
+  // Capture both fetch requests without contacting a real remote in the smoke run.
+  const fetched = [];
+  await page.route('**/api/fetch?pane=*', route => {
+    fetched.push(new URL(route.request().url()).searchParams.get('pane'));
+    route.fulfill({ json: { ok: true, repo: demo, remotes: [] } });
+  });
+  await page.locator('#auto').click();
+  await page.locator('header #fetch').click();
+  await page.waitForFunction(() => !document.querySelector('#fetch').classList.contains('busy'));
+  assert.deepEqual(fetched.sort(), ['left', 'right']);
+  await page.locator('#style').click();
+  await right.locator('html[data-style=bauhaus]').waitFor();
+  await left.locator('html[data-style=bauhaus]').waitFor();
+  await page.locator('#style').click();
+  await page.locator('#orientation button[data-orient=v]').click();
+  await right.locator('html[data-orient=v]').waitFor();
+  await left.locator('html[data-orient=v]').waitFor();
+  assert.equal(await page.locator('#divider').getAttribute('aria-orientation'), 'horizontal');
+  const output = resolve('artifacts/smoke'); mkdirSync(output, { recursive: true });
+  await page.screenshot({ path: join(output,'native-split-vertical.png') });
+  await page.locator('#orientation button[data-orient=h]').click();
+  await right.locator('html[data-orient=h]').waitFor();
+  await left.locator('#canvas circle').first().waitFor({ state: 'attached' });
+  await right.locator('#canvas circle').first().waitFor({ state: 'attached' });
+  await page.waitForTimeout(800);
   assert.match(await left.locator('#repo-label').innerText(), /Gitty/i);
   await page.locator('#divider').evaluate(node => {
     node.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
   });
   const ratio = await page.evaluate(() => localStorage.getItem('gitty-split-ratio'));
   assert.equal(ratio, '45');
-  const output = resolve('artifacts/smoke'); mkdirSync(output, { recursive: true });
   await page.screenshot({ path: join(output,'native-split.png') });
   await page.locator('#single').click();
   await page.locator('#split-toggle').waitFor({ state: 'visible' });

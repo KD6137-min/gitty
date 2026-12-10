@@ -1701,11 +1701,14 @@ function bindUi() {
       return;
     }
     fetchingRepo = lastData?.repo;
+    let fetchSucceeded = false;
+    if (embedded) window.parent.postMessage({ type: 'gitty-pane-fetch', pane, state: 'start' }, '*');
     fetchBtn.classList.add('busy');
     fetchBtn.textContent = 'FETCH…';
     const badge = $('#remote-status'); if (badge) { badge.textContent = '检查远端…'; badge.dataset.state = 'checking'; }
     try {
       const d = await apiFetch(`${API}/api/fetch`, { method: 'POST', signal: AbortSignal.timeout(190000) }).then((r) => r.json());
+      fetchSucceeded = !!d.ok;
       if (d.ok) clientFetchFailure = null;
       await refresh(); // A failed remote must not hide another remote's new refs.
       const recovered = (d.remotes || []).filter(r => r.fallback && r.ok).map(r => r.remote);
@@ -1727,6 +1730,7 @@ function bindUi() {
     }
     finally {
       fetchBtn.classList.remove('busy'); fetchBtn.textContent = 'FETCH';
+      if (embedded) window.parent.postMessage({ type: 'gitty-pane-fetch', pane, state: 'end', ok: fetchSucceeded, detail: fetchBtn.title }, '*');
       updateRemoteStatus(lastData);
       if (pendingAuto && autoOn) { pendingAuto = false; queueMicrotask(() => doFetch(false)); }
     }
@@ -1743,7 +1747,7 @@ function bindUi() {
     updateRemoteStatus(lastData);
   }
   autoBtn.addEventListener('click', () => setAuto(!autoBtn.classList.contains('on')));
-  try { setAuto(localStorage.getItem('gitty-auto-fetch') !== '0'); } catch { setAuto(true); }
+  try { setAuto(!embedded && localStorage.getItem('gitty-auto-fetch') !== '0'); } catch { setAuto(!embedded); }
 
   const styleBtn = $('#style-toggle');
   if (styleBtn) {
@@ -1752,6 +1756,22 @@ function bindUi() {
     });
   }
   syncStyleButton();
+  if (embedded) {
+    window.addEventListener('message', event => {
+      if (event.source !== window.parent || event.data?.type !== 'gitty-pane-command') return;
+      const { command, value } = event.data;
+      if (command === 'fetch') doFetch(true);
+      else if (command === 'auto' && autoOn !== !!value) setAuto(!!value);
+      else if (command === 'orient' && (value === 'h' || value === 'v')) setOrientation(value);
+      else if (command === 'style' && (value === 'default' || value === 'bauhaus')) applyStyle(value);
+      else if (command === 'refresh') refresh();
+      else if (command === 'key' && ['t', 'f', 'r', 'Escape'].includes(value))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: value }));
+      else if (command === 'fold') setFold(value);
+    });
+    document.addEventListener('pointerdown', () => window.parent.postMessage({ type: 'gitty-pane-activity', pane }, '*'));
+    window.parent.postMessage({ type: 'gitty-pane-ui-ready', pane }, '*');
+  }
 
   let resizeTimer = 0;
   window.addEventListener('resize', () => {
@@ -1809,8 +1829,8 @@ function updateOrientButton() {
 }
 function setOrientation(next) {
   orientation = next;
-  if (embedded) return;
-  try { localStorage.setItem('gitty-orient', next); } catch {}
+  if (embedded) { lastUserScroll = -Infinity; progTarget = -1; }
+  if (!embedded) try { localStorage.setItem('gitty-orient', next); } catch {}
   document.documentElement.dataset.orient = next;
   placeTimeline();
   updateOrientButton();
