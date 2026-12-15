@@ -348,16 +348,6 @@ html[data-mode="remote"] .front-remote .remote-line { stroke-width: 2.2; stroke-
   fill-opacity: .09; stroke-opacity: .32; stroke-width: 1.2;
 }
 
-/* rebase / cherry-pick 副本的虚线注释 */
-.rebase-links { pointer-events: none; transition: opacity .45s linear; }
-.rebase-link { fill: none; stroke: var(--ink); stroke-opacity: .45; stroke-width: 1; stroke-dasharray: 2 5; }
-.rebase-label {
-  font-family: var(--font-mono); font-size: 10px; font-weight: 500;
-  fill: var(--muted); letter-spacing: .06em; paint-order: stroke;
-  stroke: var(--paper); stroke-width: 3px; stroke-linejoin: round;
-}
-html[data-mode="remote"] .rebase-links { opacity: .4; }
-
 /* 名字：不参与任何模糊；纸色描边保证穿过线条时仍清晰 */
 .chips { pointer-events: none; }
 .chip {

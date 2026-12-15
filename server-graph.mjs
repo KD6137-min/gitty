@@ -3,6 +3,102 @@ import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 const exec = promisify(execFile);
 
+// A matching title/author is NOT provenance. Only an actual cherry-pick reflog
+// action or a patch-verified -x trailer may mark a commit as a picked copy.
+export function cherryPickTrailer(body = '') {
+  const matches = [...body.matchAll(/^\(cherry picked from commit ([a-f0-9]{40}|[a-f0-9]{64})\)$/gm)];
+  return matches.length === 1 ? matches[0][1] : null;
+}
+
+function stablePatchIds({ gitBinary, repo, env, hashes }) {
+  if (!hashes.length) return Promise.resolve(new Map());
+  return new Promise((resolve, reject) => {
+    const show = spawn(gitBinary, ['-C', repo, '-c', `safe.directory=${repo}`, 'log', '--no-walk', '--stdin',
+      '-p', '--unified=0', '--inter-hunk-context=0', '--format=%H', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'],
+    { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const ids = spawn(gitBinary, ['patch-id', '--stable'], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let output = '', errors = '', finished = 0, failed = false;
+    const stop = error => {
+      if (failed) return;
+      failed = true; clearTimeout(timer); show.kill(); ids.kill(); reject(error);
+    };
+    const timer = setTimeout(() => stop(new Error('摘取补丁校验超时')), 20000);
+    for (const child of [show, ids]) {
+      child.once('error', stop);
+      child.stderr.on('data', b => { errors = (errors + b).slice(-4000); });
+      child.stdin.on('error', () => {});
+      child.once('close', code => {
+        if (failed) return;
+        if (code !== 0) { stop(new Error(errors || '无法校验摘取补丁')); return; }
+        if (++finished !== 2) return;
+        clearTimeout(timer);
+        resolve(new Map(output.trim().split('\n').filter(Boolean).map(line => {
+          const [patch, hash] = line.trim().split(/\s+/); return [hash, patch];
+        })));
+      });
+    }
+    ids.stdout.on('data', b => { output += b; });
+    show.stdout.pipe(ids.stdin);
+    show.stdin.end(hashes.join('\n') + '\n');
+  });
+}
+
+export function createCherryPickReader() {
+  const cache = new Map();
+  return async function read({ gitBinary, repo, env, commits }) {
+    if (!commits.length) return new Map();
+    const visible = new Map(commits.map(c => [c.hash, c]));
+    const picked = new Set();
+    const run = args => exec(gitBinary, ['-C', repo, '-c', `safe.directory=${repo}`, ...args],
+      { env, windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
+    // Reflogs are local and can expire. Their absence must never break the graph
+    // or turn metadata-equivalent rebases into cherry-picks.
+    const reflog = await run(['reflog', 'show', '--all', '-n', '4096', '--format=%H%x09%gs']).catch(() => ({ stdout: '' }));
+    for (const line of reflog.stdout.split('\n')) {
+      const [hash, action = ''] = line.split('\t');
+      if (visible.has(hash) && /^cherry-pick(?: \(.*\))?:/.test(action)) picked.add(hash);
+    }
+    const candidates = commits.filter(c => c.parents.length <= 1 && (picked.has(c.hash) || c.cherryPickHint));
+    if (!candidates.length) return new Map();
+    const key = JSON.stringify([repo, commits.map(c => [c.hash, c.cherryPickHint]), [...picked].sort()]);
+    if (cache.has(key)) return cache.get(key);
+    const promise = (async () => {
+      const result = new Map();
+      for (const c of candidates) if (picked.has(c.hash)) result.set(c.hash, { source: null, evidence: 'reflog' });
+      const hints = new Set(candidates.map(c => c.cherryPickHint).filter(h => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(h || '')));
+      const validHints = new Set();
+      for (const hash of hints) {
+        if (visible.has(hash) || await run(['cat-file', '-e', hash + '^{commit}']).then(() => true, () => false)) validHints.add(hash);
+      }
+      // Compare actual edits, not unchanged neighbouring lines: a clean pick
+      // onto a different base may change those lines and the default patch-id.
+      // Still require operation evidence and a unique match; never infer picks
+      // from matching messages or draw a made-up Git parent edge.
+      const hashes = [...new Set([...commits.filter(c => c.parents.length <= 1).map(c => c.hash), ...validHints])];
+      let ids;
+      try { ids = await stablePatchIds({ gitBinary, repo, env, hashes }); }
+      catch { cache.delete(key); return result; } // Best-effort decoration, never hide real Git edges.
+      for (const c of candidates) {
+        const patch = ids.get(c.hash); if (!patch) continue;
+        const hint = c.cherryPickHint;
+        if (hint && hint !== c.hash && validHints.has(hint) && ids.get(hint) === patch) {
+          result.set(c.hash, { source: hint, evidence: 'trailer+patch' }); continue;
+        }
+        if (!picked.has(c.hash)) continue;
+        // A unique equivalent visible commit is a source *match*, not an
+        // invented Git parent. Ambiguous matches deliberately remain unknown.
+        const matches = hashes.filter(h => h !== c.hash && visible.has(h) && ids.get(h) === patch);
+        if (matches.length === 1) result.set(c.hash, { source: matches[0], evidence: 'reflog+patch' });
+      }
+      return result;
+    })();
+    cache.set(key, promise);
+    promise.catch(() => cache.delete(key));
+    while (cache.size > 8) cache.delete(cache.keys().next().value);
+    return promise;
+  };
+}
+
 // Walk Git's complete DAG, keeping only displayed hashes. Streaming avoids
 // buffering an entire large history; stdin avoids Windows command-line limits.
 export function reachableVisible({ gitBinary, repo, env, tips, visible }) {

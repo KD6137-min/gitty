@@ -311,12 +311,6 @@ html[data-mode="remote"] .front-remote .remote-line { stroke-width: 2.4; stroke-
 /* 玻璃带：明显一点，但仍是一层雾 */
 .glass { fill: rgba(255, 255, 255, .10); stroke: rgba(255, 255, 255, .22); stroke-width: 1; }
 
-/* rebase / cherry-pick 副本的虚线注释 */
-.rebase-links { pointer-events: none; transition: opacity .5s ease, filter .5s ease; }
-.rebase-link { fill: none; stroke: rgba(237, 233, 222, .38); stroke-width: 1; stroke-dasharray: 2 5; }
-.rebase-label { font: 500 10px var(--font-mono); fill: var(--muted); letter-spacing: .06em; paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 3px; stroke-linejoin: round; }
-html[data-mode="remote"] .rebase-links { opacity: .35; filter: url(#gitty-blur-soft); }
-
 /* 名字：不参与模糊 */
 .chips { pointer-events: none; }
 .chip { pointer-events: auto; cursor: pointer; font-family: var(--font-mono); font-size: 19px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: rgba(20, 20, 18, .92); stroke-width: 4px; stroke-linejoin: round; }

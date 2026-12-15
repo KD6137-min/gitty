@@ -157,6 +157,22 @@ test('desktop service integration', { timeout: 60000 }, async t => {
     assert.match(g.remoteSync.error, /origin/);
     assert.match((await api('/graph-state.mjs')).headers.get('content-type'), /javascript/);
   });
+  await t.test('graph API exposes patch-verified cherry-pick provenance without changing ancestry', async () => {
+    git('checkout','-b','pick-source',first);
+    writeFileSync(join(repo,'pick.txt'),'the picked change\n');git('add','pick.txt');git('commit','-m','picked change');
+    const source=git('rev-parse','HEAD');
+    git('checkout','-b','pick-target',first);
+    writeFileSync(join(repo,'work.txt'),'independent target work\n');git('add','work.txt');git('commit','-m','target work');
+    const parent=git('rev-parse','HEAD');git('cherry-pick','-x',source);const picked=git('rev-parse','HEAD');
+    await delay(1650);
+    const g=await graph();assert.equal(g.ok,true);
+    const c=g.commits.find(c=>c.hash===picked);assert.deepEqual(c.parents,[parent]);
+    assert.deepEqual(c.cherryPick,{source,evidence:'trailer+patch'});
+    assert.equal(g.commits.find(c=>c.hash===source).cherryPick,undefined);
+    assert.ok(g.commits.every(c=>!('cherryPickHint' in c)));
+    assert.equal((await api('/cherry-pick.css')).status,200);
+    assert.match((await api('/cherry-pick.mjs')).headers.get('content-type'),/javascript/);
+  });
   await t.test('empty repository and recent-repository persistence', async () => {
     const empty = join(root, 'empty'); mkdirSync(empty);
     execFileSync(gitExe, ['-C', empty, 'init', '-b', 'main'], { windowsHide: true });

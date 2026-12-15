@@ -18,10 +18,11 @@ try{
  await page.route('**/api/fetch',()=>{throw Error('geometry test must not fetch');});
  await page.goto(url);await page.waitForFunction(()=>window.__geometry?.data()?.ok);
  const actual=await page.evaluate(()=>structuredClone(window.__geometry.data()));
- await page.route('**/api/graph',r=>r.fulfill({json:actual}));
+ await page.route('**/api/graph?*',r=>r.fulfill({json:actual}));
  const verify=async()=>page.evaluate(()=>{
    const L=window.__geometry.L(),errors=[];const pos=new Map([...L.nodes,...L.remoteRings].map(n=>[n.hash,n]));
    const commits=new Map(L.commits.map(c=>[c.hash,c]));
+   if(document.querySelector('#rebaseLinks,.rebase-link,.rebase-label,.rebase-links'))errors.push('removed rebase/copy annotations returned');
    for(const id of ['frontEdges','frontRemote']){
      const edges=[...document.querySelectorAll(`#${id} [data-parent]`)];
      const keys=new Set();
@@ -83,7 +84,8 @@ try{
      const point = pos.get(tick.dataset.hash), a = tick.getPointAtLength(0), b = tick.getPointAtLength(tick.getTotalLength());
      if(!point || !visible.has(tick.dataset.hash) || Math.hypot((a.x+b.x)/2-point.x,(a.y+b.y)/2-point.y)>.15)errors.push('tick not at real tip '+tick.dataset.hash);
      const horizontal = document.documentElement.dataset.orient !== 'v';
-     if(Math.abs(tick.getTotalLength()-12)>.15 || (horizontal?Math.abs(a.x-b.x):Math.abs(a.y-b.y))>.15)errors.push('wrong tick geometry');
+     const expectedLength = L.picks.has(tick.dataset.hash) ? 6 : 12;
+     if(Math.abs(tick.getTotalLength()-expectedLength)>.15 || (horizontal?Math.abs(a.x-b.x):Math.abs(a.y-b.y))>.15)errors.push('wrong tick geometry');
    }
    if(document.querySelector('#chips .ref-anchor,#chips .ref-leader,#chips .ref-hash'))errors.push('unwanted label decoration');
    return {errors,edges:document.querySelectorAll('#frontRemote [data-parent]').length,labels:labels.length,lanes:Math.max(...L.laneOfChain.values())+1,laneSize:L.laneSize,viewportH:L.viewportH,svgH:L.svgH};
@@ -96,12 +98,8 @@ try{
    if(orient==='h' && result.lanes>1 && (result.lanes-1)*24 <= result.viewportH-88) assert.ok(result.svgH <= result.viewportH+.1, 'avoidable vertical scroll '+JSON.stringify(result));
    if(orient==='h'&&!fold)await page.screenshot({path:join(out,`actual-${mode}.png`)});
  }
- // The popover is transient, and successful remote checking must not leave a clock next to it.
- await page.locator('#graph-key summary').click();
- assert.equal(await page.locator('#graph-key').evaluate(e=>e.open),true);
- await page.locator('#repo').click();
- assert.equal(await page.locator('#graph-key').evaluate(e=>e.open),false);
- assert.doesNotMatch(await page.locator('#remote-status').textContent(),/\d{1,2}:\d{2}/);
+ // Minimal toolbar: hints and legend no longer take permanent space.
+ assert.equal(await page.locator('#graph-key, #fetch, #auto, .shortcuts').count(), 0);
  // Merge second parent is published via a different remote; remote tips share
  // ancestry but must never project that ancestry onto each other's lanes.
  const fixture={ok:true,repo:'geometry-fixture',tags:[],status:{},commits:[
@@ -114,7 +112,7 @@ try{
  {name:'grading',hash:'merge',kind:'local',upstream:'origin/grading',ahead:0,behind:3},
  {name:'origin/dev',hash:'upstream-dev',kind:'remote'},
  {name:'origin/topic/long-name',hash:'remote-topic',kind:'remote'},{name:'origin/grading',hash:'remote-tip',kind:'remote'}]};
- await page.unroute('**/api/graph');await page.route('**/api/graph',r=>r.fulfill({json:fixture}));
+ await page.unroute('**/api/graph?*');await page.route('**/api/graph?*',r=>r.fulfill({json:fixture}));
  for(const orient of ['h','v'])for(const mode of ['local','remote']){
    await page.evaluate(({fixture,orient,mode})=>{window.__geometry.render(fixture);window.__geometry.setOrientation(orient);window.__geometry.setMode(mode);},{fixture,orient,mode});await delay(80);
    assert.deepEqual((await verify()).errors,[],`fixture ${orient} ${mode}`);

@@ -1,3 +1,6 @@
+import { scrollGeometry } from './scroll-geometry.mjs';
+import { pickedCommit, pagePath, refTickPath, traceGeometry } from './cherry-pick.mjs';
+import { initPlatform, mountHeader, applyTheme, paintMode, bindNativeResize } from './ui-shell.mjs';
 import { ancestry, membership, compareBranch, branchSummary, planContinuations, sharedMarkers } from './graph-state.mjs';
 // Gitty 前端：分支雷达（横 / 竖两种方向）
 // 布局把「时间轴」和「车道轴」抽象成两个方向：
@@ -11,19 +14,11 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const S = (v) => Number(v).toFixed(1);
 
+mountHeader();
 const params = new URLSearchParams(location.search);
 const embedded = params.get('embedded') === '1' && window.parent !== window;
 const pane = embedded && params.get('pane') === 'right' ? 'right' : 'left';
-if (embedded) document.documentElement.classList.add('embedded');
-const isTauri = !embedded && !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
-if (isTauri) {
-  document.documentElement.classList.add('tauri');
-  // macOS vibrancy 视图圆角为 16，页面叠加层同步圆角，避免四角露出深色方块
-  if (/Macintosh/.test(navigator.userAgent)) document.documentElement.classList.add('tauri-macos');
-  // Linux/X11 没有系统级背景模糊：只加深暗色叠加，内层虚焦语义不变
-  else if (/Windows/.test(navigator.userAgent)) document.documentElement.classList.add('tauri-windows');
-  else if (/Linux/.test(navigator.userAgent)) document.documentElement.classList.add('tauri-linux');
-}
+const isTauri = initPlatform(embedded);
 // Tauri 内置资源来源需要显式指向本地 Node 服务；浏览器里用同源
 const invoke = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
 const connection = embedded ? await new Promise(resolveConnection => {
@@ -231,38 +226,6 @@ function mergePath(p, c, blocker = null) {
   return `M ${S(p.x)} ${S(p.y)} L ${S(pre.x)} ${S(pre.y)} Q ${S(a.x)} ${S(a.y)} ${S(e.x)} ${S(e.y)} L ${S(c.x)} ${S(c.y)}`;
 }
 
-// rebase 副本连线：直线 + 圆角折线。横版走 横-竖-横，竖版走 竖-横-竖。
-function rebaseLinkPath(a, b) {
-  const h = isH();
-  const dx = b.x - a.x, dy = b.y - a.y;
-  if (Math.abs(h ? dy : dx) < 0.5) {
-    return {
-      d: `M ${S(a.x)} ${S(a.y)} L ${S(b.x)} ${S(b.y)}`,
-      lx: h ? (a.x + b.x) / 2 : Math.max(a.x, b.x) + 10,
-      ly: h ? Math.min(a.y, b.y) - 8 : (a.y + b.y) / 2,
-      anchor: h ? 'middle' : 'start',
-    };
-  }
-  const r = Math.min(10, Math.abs(h ? dx : dy) / 2, Math.abs(h ? dy : dx) / 2);
-  const sx = Math.sign(dx) || 1, sy = Math.sign(dy) || 1;
-  if (h) {
-    const midX = (a.x + b.x) / 2;
-    return {
-      d: `M ${S(a.x)} ${S(a.y)} L ${S(midX - sx * r)} ${S(a.y)} Q ${S(midX)} ${S(a.y)} ${S(midX)} ${S(a.y + sy * r)} L ${S(midX)} ${S(b.y - sy * r)} Q ${S(midX)} ${S(b.y)} ${S(midX + sx * r)} ${S(b.y)} L ${S(b.x)} ${S(b.y)}`,
-      lx: midX + 10,
-      ly: (a.y + b.y) / 2,
-      anchor: 'start',
-    };
-  }
-  const midY = (a.y + b.y) / 2;
-  return {
-    d: `M ${S(a.x)} ${S(a.y)} L ${S(a.x)} ${S(midY - sy * r)} Q ${S(a.x)} ${S(midY)} ${S(a.x + sx * r)} ${S(midY)} L ${S(b.x - sx * r)} ${S(midY)} Q ${S(b.x)} ${S(midY)} ${S(b.x)} ${S(midY + sy * r)} L ${S(b.x)} ${S(b.y)}`,
-    lx: (a.x + b.x) / 2,
-    ly: midY - 8,
-    anchor: 'middle',
-  };
-}
-
 function layout(data, viewportW, viewportH, foldMerged = false) {
   const h = isH();
   let commits = topoSort(data.commits);
@@ -349,6 +312,10 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   }
   const chainColorOf = (hash) => { const ch = chainById.get(chainOf.get(hash)); return ch ? ch.color : currentTheme().colors[0]; };
   const chainKindOf = (hash) => { const ch = chainById.get(chainOf.get(hash)); return ch ? ch.kind : 'local'; };
+  const picks = new Map(commits.filter(pickedCommit).map(c => [c.hash, {
+    ...c.cherryPick,
+    color: byHash.has(c.cherryPick.source) ? chainColorOf(c.cherryPick.source) : 'var(--muted)',
+  }]));
 
   // 隐藏已删除分支：只保留仍有当前 ref 的链；无名历史侧链视为分支已删除。
   // 已合并但仍有 ref 的分支会保留；只影响绘制，不影响 Git 数据。
@@ -572,6 +539,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
         hash: c.hash, x: p.x, y: p.y, t: timeOf.get(c.hash),
         color: chainColorOf(c.hash), chain: chainOf.get(c.hash),
         subject: c.subject, time: c.time, parents: c.parents, merge: c.parents.length > 1,
+        pick: picks.get(c.hash),
         head: c.hash === (data.refs.find((r) => r.current) || {}).hash,
         isNew: !seen.has(c.hash),
       };
@@ -589,6 +557,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
       hash, lane, x: p.x, y: p.y, t: timeOf.get(hash),
       color: laneOf.has(hash) ? chainColorOf(hash) : fallbackColor,
       local: localReach.has(hash), merge: byHash.get(hash).parents.length > 1,
+        pick: picks.get(hash),
       chain: laneOf.has(hash) ? chainOf.get(hash) : owner, isNew,
     });
     seen.add(hash);
@@ -711,7 +680,7 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     edges, nodes, stats, remoteChains, remoteExtraEdges, remoteReach,
     localReach, remoteRings: [...ringMap.values()], panels, chainOf, chainById,
     locals, current, ghostChains, chainColorOf, laneOfChain, pt,
-    laneMaxT, laneMinT, chainMaxT, continuation,
+    laneMaxT, laneMinT, chainMaxT, continuation, picks,
   };
 }
 
@@ -725,18 +694,21 @@ const edgeEl = (e) => {
 };
 
 const diamondPath = (x, y, r = 5) => `M ${S(x)} ${S(y-r)} L ${S(x+r)} ${S(y)} L ${S(x)} ${S(y+r)} L ${S(x-r)} ${S(y)} Z`;
+const pickedNodeEl = (n, cls) => `<path class="${cls} cherry-node" data-hash="${esc(n.hash)}" data-source="${esc(n.pick.source || '')}" data-x="${S(n.x)}" data-y="${S(n.y)}" d="${pagePath(n.x, n.y)}" style="fill:${n.pick.color};stroke:none"/>`;
 const nodeEl = (n) => {
   const cls = 'node' + (n.head ? ' head' : '') + (n.isNew ? ' new' : '') + dim(n.chain);
   const theme = currentTheme();
   const paint = theme.nodeStroke ? `stroke:${n.color};fill:${n.color}` : `fill:${n.color}`;
   if (n.merge) return `<path class="${cls} merge-node" data-hash="${esc(n.hash)}" data-x="${S(n.x)}" data-y="${S(n.y)}" d="${diamondPath(n.x,n.y)}" style="${paint}"/>`;
+  if (n.pick) return pickedNodeEl(n, cls);
   return `<circle class="${cls}" data-hash="${esc(n.hash)}" cx="${S(n.x)}" cy="${S(n.y)}" r="${theme.nodeRadius}" style="${paint}"/>`;
 };
 
 const ringEl = (r) => {
   const d = dim(r.chain);
   return `<circle data-hash="${esc(r.hash)}" class="remote-ring${d}${r.isNew ? ' new' : ''}" cx="${S(r.x)}" cy="${S(r.y)}" r="8" style="stroke:${r.color}"/>`
-    + (r.merge && !r.local ? `<path class="merge-node remote-merge${d}" data-hash="${esc(r.hash)}" data-x="${S(r.x)}" data-y="${S(r.y)}" d="${diamondPath(r.x,r.y)}" style="stroke:${r.color};fill:none"/>` : '');
+    + (r.merge && !r.local ? `<path class="merge-node remote-merge${d}" data-hash="${esc(r.hash)}" data-x="${S(r.x)}" data-y="${S(r.y)}" d="${diamondPath(r.x,r.y)}" style="stroke:${r.color};fill:none"/>` : '')
+    + (r.pick ? pickedNodeEl(r, `remote-picked-core${r.local ? ' shared-picked-core' : ''}${d}`) : '');
 };
 
 // 竖版：长分支名在窄条右缘会被 SVG 裁掉，渲染后按实际宽度平移回可视区；
@@ -825,8 +797,7 @@ function placeRefTicks() {
       : lastLayout.remoteRings.find(r => r.hash === hash);
     if (!tip) continue;
     drawn.add(hash);
-    const d = isH() ? `M ${S(tip.x)} ${S(tip.y - 6)} V ${S(tip.y + 6)}`
-      : `M ${S(tip.x - 6)} ${S(tip.y)} H ${S(tip.x + 6)}`;
+    const d = refTickPath(+S(tip.x), +S(tip.y), isH(), lastLayout.picks.has(hash));
     ticks.push(`<path class="ref-tip${dim(label.dataset.chain)}" data-hash="${esc(hash)}" data-tip-x="${S(tip.x)}" data-tip-y="${S(tip.y)}" d="${d}" style="stroke:${label.style.fill}"/>`);
   }
   chips.insertAdjacentHTML('afterbegin', ticks.join(''));
@@ -901,10 +872,13 @@ let lastLayout = null;
 let knownChains = new Set();
 let lastRevision = null;
 let lastRepo = null;
+let lastHitHoverAt = 0;
+let hoveredHit = null;
 
-// —— 视图层折叠 rebase / cherry-pick 副本 ——
+// —— 图层渲染：保留真实提交与引用 ——
 // Always render actual refs/hashes; similar rebased commits are not interchangeable.
 function render(data) {
+  clearPickTrace();
   lastData = data;
   // A display:none graph measures as zero. Reveal the correct content first,
   // otherwise first load (and empty -> populated repo switches) use 200px and
@@ -930,6 +904,7 @@ function render(data) {
     $('#empty').innerHTML = '<div class="empty-title">这个仓库还没有提交</div><div class="empty-hint">提交之后分支雷达会自动出现</div>';
     $('#graph').hidden = true;
     $('#timeline').hidden = true;
+    tlGeom = { len: 0, view: 0, total: 0 }; reportTimeline();
     return;
   }
   $('#empty').hidden = true; $('#graph').hidden = false;
@@ -956,7 +931,8 @@ function render(data) {
 
   const holes = L.remoteRings.map((r) => `<circle cx="${S(r.x)}" cy="${S(r.y)}" r="7.1" fill="black"/>`).join('');
   $('#defs').innerHTML = `<mask id="ringHoles" maskUnits="userSpaceOnUse" x="0" y="0" width="${L.svgW}" height="${L.svgH}">`
-    + `<rect x="0" y="0" width="${L.svgW}" height="${L.svgH}" fill="white"/>${holes}</mask>`;
+    + `<rect x="0" y="0" width="${L.svgW}" height="${L.svgH}" fill="white"/>${holes}</mask>`
+    + '<marker id="pickArrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L7 4 L1 7" class="pick-arrow-head"/></marker>';
   for (const id of ['backRemote', 'backLocal', 'frontRemote', 'frontEdges']) {
     document.getElementById(id).setAttribute('mask', 'url(#ringHoles)');
   }
@@ -991,41 +967,8 @@ function render(data) {
   }
   $('#sharedNodes').innerHTML = sharedHtml.join('');
 
-  // rebase / cherry-pick 副本：Git 不保留旧提交到新提交的关系，用
-  // author time + 作者 + 标题 配对“同一改动、不同 hash”的提交。
-  const pointOf = new Map();
-  for (const nd of L.nodes) pointOf.set(nd.hash, { x: nd.x, y: nd.y });
-  for (const r of L.remoteRings) pointOf.set(r.hash, { x: r.x, y: r.y });
-  const copyGroups = new Map();
-  for (const c of L.commits) {
-    if (!Number.isFinite(c.authorTime) || !c.subject || !pointOf.has(c.hash)) continue;
-    const key = `${c.authorTime}\u0000${c.author}\u0000${c.email}\u0000${c.subject}`;
-    const arr = copyGroups.get(key) || [];
-    arr.push(c); copyGroups.set(key, arr);
-  }
-  const namedCommit = (c) => {
-    const ch = L.chainById.get(L.chainOf.get(c.hash));
-    return !!(ch && ch.name);
-  };
-  const rebaseHtml = [];
-  for (const arr of copyGroups.values()) {
-    if (arr.length < 2) continue;
-    arr.sort((a, b) => a.time - b.time);
-    for (let i = 0; i < arr.length - 1; i++) {
-      const a = arr[i], b = arr[i + 1];
-      // 只连“一有一无”的副本，避免把两个都现存的分支误连；两个方向都可能是
-      // rebase/cherry-pick：旧分支没动但新副本被合并，或分支已前进到新副本。
-      if (namedCommit(a) === namedCommit(b)) continue;
-      const pa = pointOf.get(a.hash), pb = pointOf.get(b.hash);
-      if (!pa || !pb) continue;
-      const link = rebaseLinkPath(pa, pb);
-      rebaseHtml.push(
-        `<path class="rebase-link" d="${link.d}"/>`
-        + `<text class="rebase-label" x="${S(link.lx)}" y="${S(link.ly)}" text-anchor="${link.anchor}">rebase</text>`
-      );
-    }
-  }
-  $('#rebaseLinks').innerHTML = rebaseHtml.join('');
+  // Permanent graph edges represent only Git parents. Verified picked copies
+  // have a page glyph; their separate provenance arrow exists only on hover.
 
   // 名字：横版在尖端右侧；竖版在尖端上方
   const chips = [];
@@ -1312,6 +1255,7 @@ function updateTimeline(L, W, H) {
     const tt = L.timeOf.get(t.hash);
     if (tt !== undefined) push(tt, currentTheme().tagColor);
   }
+  tlGeom.marks = marks;
   const pos = horizontal ? 'left' : 'top';
   $('#tl-marks').innerHTML = marks.map((m) => `<span class="tl-mark" style="${pos}:${(m.r * 100).toFixed(2)}%;background:${m.color}"></span>`).join('');
   updateTlView();
@@ -1325,6 +1269,36 @@ function updateTlView() {
   v.style.left = horizontal ? `${(clamp(r, 0, 1) * 100).toFixed(2)}%` : '50%';
   v.style.top = horizontal ? '50%' : `${(clamp(r, 0, 1) * 100).toFixed(2)}%`;
   v.style.transform = 'translate(-50%, -50%) rotate(45deg)';
+  reportTimeline();
+}
+let timelineReportFrame = 0, lastTimelineReport = '';
+function reportTimeline() {
+  if (!embedded || timelineReportFrame) return;
+  timelineReportFrame = requestAnimationFrame(() => {
+    timelineReportFrame = 0;
+    const scroll = $('#scroll'), horizontal = isH();
+    const geometry = scrollGeometry(scroll, horizontal);
+    const state = { axis: horizontal ? 'h' : 'v',
+      position: horizontal ? scroll.scrollLeft : scroll.scrollTop,
+      total: geometry.total, view: geometry.view,
+      marks: (tlGeom.marks || []).map(m => ({ ...m, r: tlGeom.len * m.r / Math.max(1, horizontal ? scroll.scrollWidth : scroll.scrollHeight) })),
+      color: getComputedStyle($('#tl-view')).backgroundColor };
+    const key = JSON.stringify(state);
+    if (key === lastTimelineReport) return;
+    lastTimelineReport = key;
+    window.parent.postMessage({ type: 'gitty-pane-scroll', state }, '*');
+  });
+}
+function seekScroll(position) {
+  if (!Number.isFinite(position)) return;
+  const scroll = $('#scroll'), horizontal = isH();
+  const max = scrollGeometry(scroll, horizontal).max;
+  const target = clamp(position, 0, max);
+  progTarget = -1;
+  lastUserScroll = performance.now();
+  historyPinned = Math.abs(target - (horizontal ? max : 0)) > 3;
+  if (horizontal) scroll.scrollLeft = target; else scroll.scrollTop = target;
+  updateTlView();
 }
 function tlSeek(clientX, clientY) {
   const el = $('#timeline');
@@ -1339,15 +1313,15 @@ function tlSeek(clientX, clientY) {
   }
   const scroll = $('#scroll');
   const target = clamp(r * tlGeom.len - tlGeom.view / 2, 0, Math.max(0, tlGeom.total - tlGeom.view));
-  if (horizontal) scroll.scrollLeft = target; else scroll.scrollTop = target;
-  lastUserScroll = performance.now();
-  updateTlView();
+  seekScroll(target);
 }
 
 function hitEl(x, y, commit, tag, chain, tags) {
   const shared = lastLayout?.continuation.shared.get(commit.hash);
   const parents = commit.parents || [];
   const details = [];
+  const pick = lastLayout?.picks.get(commit.hash);
+  if (pick) details.push(`cherry-pick:${pick.source ? pick.source.slice(0, 6) : '未知'}`);
   if (parents.length > 1) details.push('合并提交 · ' + parents.length + ' 个父提交：' + parents.map(h=>h.slice(0,7)).join('、'));
   if (shared?.paths.length > 1) details.push('当前更新路径共用：' + shared.paths.join('、'));
   if (shared?.localRefs.length > 1) details.push('同点本地分支：' + shared.localRefs.join('、'));
@@ -1446,29 +1420,69 @@ function chainEntries(L) {
 }
 
 // —— 自动停在最新 ——
+let historyPinned = false;
 let lastUserScroll = -Infinity;
 let progTarget = -1;
 function scrollToNewest() {
   if (!lastLayout) return;
-  if (performance.now() - lastUserScroll < 6000) return;
+  if (historyPinned || performance.now() - lastUserScroll < 6000) return;
   const scroll = $('#scroll');
   const horizontal = isH();
-  const target = horizontal ? Math.max(0, lastLayout.svgW - scroll.clientWidth) : 0;
+  const target = horizontal ? scrollGeometry(scroll, horizontal).max : 0;
   const cur = horizontal ? scroll.scrollLeft : scroll.scrollTop;
   if (Math.abs(cur - target) < 2) return;
   progTarget = target;
   if (horizontal) scroll.scrollLeft = target; else scroll.scrollTop = target;
 }
 
+// Provenance is intentionally separate from frontEdges/frontRemote: it is not
+// an ancestry edge and must never persist when the pointer, repo or view changes.
+function clearPickTrace() {
+  hoveredHit = null;
+  const trace = $('#pickTrace');
+  if (trace?.hasChildNodes()) trace.replaceChildren();
+}
+
+function showPickTrace(hash) {
+  clearPickTrace();
+  const L = lastLayout, pick = L?.picks.get(hash);
+  if (!pick?.source) return '';
+  const point = h => L.laneOf.has(h) ? L.pt(h) : L.remoteRings.find(r => r.hash === h);
+  const source = point(pick.source), target = point(hash);
+  if (!source || !target) return '来源位于当前历史窗口外';
+  const scroll = $('#scroll');
+  const viewport = { left: scroll.scrollLeft, top: scroll.scrollTop,
+    right: scroll.scrollLeft + scroll.clientWidth, bottom: scroll.scrollTop + scroll.clientHeight };
+  const clearance = h => L.remoteReach.has(h) ? 10
+    : L.picks.has(h) ? (isH() ? 6.5 : 5.5) : currentTheme().nodeRadius + 2;
+  const d = traceGeometry(source, target, viewport, isH(), { source: clearance(pick.source), target: clearance(hash) });
+  if (!d) return '来源或摘取节点位于当前屏幕外';
+  // Do not add circular hover halos: a circle already means "published".
+  $('#pickTrace').innerHTML = `<path class="pick-provenance" data-source="${esc(pick.source)}" data-picked="${esc(hash)}" d="${d}"/>`;
+  return '';
+}
+
 // —— 交互 ——
 const tip = $('#tip');
 function bindUi() {
+  document.addEventListener('mousemove', event => {
+    if (!event.target.closest?.('.hit')) {
+      clearPickTrace();
+      if (!tip.contains(event.target)) tip.hidden = true;
+    }
+  });
+  document.addEventListener('mouseleave', () => { clearPickTrace(); tip.hidden = true; });
   const scroll = $('#scroll');
   scroll.addEventListener('scroll', () => {
     const horizontal = isH();
     const pos = horizontal ? scroll.scrollLeft : scroll.scrollTop;
-    if (Math.abs(pos - progTarget) > 3) lastUserScroll = performance.now();
+    if (Math.abs(pos - progTarget) > 3) {
+      lastUserScroll = performance.now();
+      const newest = horizontal ? scrollGeometry(scroll, horizontal).max : 0;
+      historyPinned = Math.abs(pos - newest) > 3;
+    }
     tip.hidden = true;
+    clearPickTrace();
     const d = $('#detail');
     if (d) d.hidden = true;
     updateTlView();
@@ -1486,14 +1500,18 @@ function bindUi() {
   tlEl.addEventListener('pointerup', () => { tlDrag = false; });
   tlEl.addEventListener('pointercancel', () => { tlDrag = false; });
 
-  $('#hits').addEventListener('mouseover', (e) => {
+  const hoverHit = (e) => {
     const el = e.target.closest('.hit');
     if (!el) return;
+    lastHitHoverAt = performance.timeOrigin + e.timeStamp;
+    if (hoveredHit === el && !tip.hidden) return;
+    const provenanceHint = showPickTrace(el.dataset.hash);
     const d = new Date(Number(el.dataset.time) * 1000);
     const when = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     const tagLine = el.dataset.tags ? `<em>tag: ${esc(el.dataset.tags)}</em>` : '';
     const relations = (el.dataset.relations || '').split('\n').filter(Boolean).map(text=>`<em class="relation-detail">${esc(text)}</em>`).join('');
-    tip.innerHTML = `<b>${esc(el.dataset.tag)} · ${esc(el.dataset.hash.slice(0, 7))}</b><span>${esc(el.dataset.subject)}</span><em>${when}</em>${relations}${tagLine}<em>双击查看详情</em>`;
+    tip.innerHTML = `<b>${esc(el.dataset.tag)} · ${esc(el.dataset.hash.slice(0, 7))}</b><span>${esc(el.dataset.subject)}</span><em>${when}</em>${relations}${tagLine}`
+      + (provenanceHint ? `<em class="relation-detail">${esc(provenanceHint)}</em>` : '') + '<em>双击查看详情</em>';
     tip.hidden = false;
     const rect = el.getBoundingClientRect();
     const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -1505,8 +1523,14 @@ function bindUi() {
     if (top < 8) top = Math.max(8, window.innerHeight - th - 8);
     tip.style.left = `${Math.max(8, left)}px`;
     tip.style.top = `${top}px`;
-  });
-  $('#hits').addEventListener('mouseout', (e) => { if (!tip.contains(e.relatedTarget)) tip.hidden = true; });
+    hoveredHit = el;
+  };
+  $('#hits').addEventListener('mouseover', hoverHit);
+  // OOPIFs in WebView2 may omit both exit and re-entry events. A real move
+  // over the same hit must restore a hover cleared by the shared header.
+  $('#hits').addEventListener('mousemove', hoverHit);
+  $('#hits').addEventListener('mouseout', (e) => { clearPickTrace(); if (!tip.contains(e.relatedTarget)) tip.hidden = true; });
+  window.addEventListener('blur', () => { clearPickTrace(); tip.hidden = true; });
   tip.addEventListener('mouseleave', () => { tip.hidden = true; });
 
   let hitClickTimer = 0;
@@ -1533,13 +1557,6 @@ function bindUi() {
     setFocus(focusChain === id ? null : id);
   });
 
-  // Capture clicks so controls that stop bubbling (e.g. the repo picker) still
-  // dismiss the legend when clicked outside it.
-  document.addEventListener('click', (e) => {
-    const key = $('#graph-key');
-    if (key?.open && !key.contains(e.target)) key.open = false;
-  }, true);
-
   document.addEventListener('click', (e) => {
     const d = $('#detail');
     if (d && !d.hidden) {
@@ -1557,10 +1574,10 @@ function bindUi() {
     setMode(btn.dataset.mode);
   });
 
-  $('#orient').addEventListener('click', () => {
+  $('#orient')?.addEventListener('click', () => {
     setOrientation(isH() ? 'v' : 'h');
   });
-  $('#orient-toggle').addEventListener('click', (e) => {
+  $('#orient-toggle')?.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-orient]');
     if (btn) setOrientation(btn.dataset.orient);
   });
@@ -1569,7 +1586,7 @@ function bindUi() {
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const k = e.key.toLowerCase();
     if (k === 't') setMode(document.documentElement.dataset.mode === 'local' ? 'remote' : 'local');
-    else if (k === 'r') refresh();
+    else if (k === 'r') doFetch(false);
     else if (k === 'f') {
       const cur = lastData && (lastData.refs.find((x) => x.current) || {}).name;
       const id = cur ? 'h:' + cur : null;
@@ -1579,8 +1596,8 @@ function bindUi() {
       tip.hidden = true;
       const d = $('#detail'); if (d) d.hidden = true;
       const menu = document.getElementById('repo-menu'); if (menu) menu.hidden = true;
-      const key = $('#graph-key'); if (key) key.open = false;
     } else if (e.key === 'End') {
+      historyPinned = false;
       lastUserScroll = -Infinity;
       if (lastData) render(lastData);
     } else if (e.key.startsWith('Arrow') && focusChain && lastLayout) {
@@ -1610,7 +1627,7 @@ function bindUi() {
     }
   });
 
-  if (isTauri && document.documentElement.classList.contains('tauri-windows')) {
+  if (!embedded) {
     $('#split-toggle')?.addEventListener('click', () => { location.href = '/split.html'; });
   }
   // 仓库切换
@@ -1635,7 +1652,11 @@ function bindUi() {
       repoMenu.hidden = true;
       repoGeneration++;
       refresh();
-    } catch (error) { showNotice(error.message); }
+      if (embedded) window.parent.postMessage({ type: 'gitty-pane-repo-result', ok: true }, '*');
+    } catch (error) {
+      if (!embedded) showNotice(error.message);
+      if (embedded) window.parent.postMessage({ type: 'gitty-pane-repo-result', ok: false, error: error.message }, '*');
+    }
   }
   $('#repo').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1689,23 +1710,25 @@ function bindUi() {
   });
 
   // fetch
-  const fetchBtn = $('#fetch');
-  const autoBtn = $('#auto');
   let autoTimer = 0, autoOn = false, autoLastRepo = null, fetchingRepo = null, pendingAuto = false;
   scheduleAutoFetch = repo => {
     if (autoOn && repo && repo !== autoLastRepo) { autoLastRepo = repo; queueMicrotask(() => doFetch(false)); }
   };
   async function doFetch(verbose = true) {
-    if (fetchBtn.classList.contains('busy')) {
+    if (remoteBusy) {
       if (!verbose && lastData?.repo !== fetchingRepo) pendingAuto = true;
       return;
     }
     fetchingRepo = lastData?.repo;
     let fetchSucceeded = false;
     if (embedded) window.parent.postMessage({ type: 'gitty-pane-fetch', pane, state: 'start' }, '*');
-    fetchBtn.classList.add('busy');
-    fetchBtn.textContent = 'FETCH…';
-    const badge = $('#remote-status'); if (badge) { badge.textContent = '检查远端…'; badge.dataset.state = 'checking'; }
+    remoteBusy = true;
+    remoteDetail = ''; remoteTransport = '';
+    const badge = $('#remote-status');
+    badge.textContent = '检查远端…'; badge.dataset.state = 'checking';
+    badge.title = '正在检查远端更新';
+    $('#status').dataset.remote = 'checking'; $('#status').title = badge.title;
+    reportPaneState(lastData);
     try {
       const d = await apiFetch(`${API}/api/fetch`, { method: 'POST', signal: AbortSignal.timeout(190000) }).then((r) => r.json());
       fetchSucceeded = !!d.ok;
@@ -1714,8 +1737,8 @@ function bindUi() {
       const recovered = (d.remotes || []).filter(r => r.fallback && r.ok).map(r => r.remote);
       const recovery = recovered.length ? `${recovered.join('、')}：SSH 失败，已通过 HTTPS 完成 fetch（远程地址未修改）` : '';
       const summary = d.ok ? (recovery || '已 fetch') : [recovery, d.error].filter(Boolean).join('\n');
-      fetchBtn.title = [d.repo, summary].filter(Boolean).join('\n');
-      fetchBtn.dataset.transport = recovered.length ? 'https-fallback' : '';
+      remoteDetail = [d.repo, summary].filter(Boolean).join('\n');
+      remoteTransport = recovered.length ? 'https-fallback' : '';
       if (!d.ok) throw new Error(summary);
       if (verbose || recovered.length) showNotice(summary, recovered.length ? 8000 : 2600);
     } catch (error) {
@@ -1724,21 +1747,22 @@ function bindUi() {
         ? '（检查 SSH 密钥 / 网络 / 代理）'
         : '';
       clientFetchFailure = { repo: fetchingRepo, time: Date.now(), error: msg };
-      fetchBtn.title = msg + hint;
+      remoteDetail = msg + hint;
       showNotice(msg + hint, 10000);
       console.error(error);
     }
     finally {
-      fetchBtn.classList.remove('busy'); fetchBtn.textContent = 'FETCH';
-      if (embedded) window.parent.postMessage({ type: 'gitty-pane-fetch', pane, state: 'end', ok: fetchSucceeded, detail: fetchBtn.title }, '*');
+      remoteBusy = false;
+      if (embedded) window.parent.postMessage({ type: 'gitty-pane-fetch', pane, state: 'end', ok: fetchSucceeded, detail: remoteDetail }, '*');
       updateRemoteStatus(lastData);
+      reportPaneState(lastData);
       if (pendingAuto && autoOn) { pendingAuto = false; queueMicrotask(() => doFetch(false)); }
     }
   }
-  fetchBtn.addEventListener('click', () => doFetch(true));
+  window.__gittyFetch = () => doFetch(true);
   function setAuto(on) {
     autoOn = on;
-    autoBtn.classList.toggle('on', on);
+    document.documentElement.dataset.autoFetch = on ? 'on' : 'off';
     try { localStorage.setItem('gitty-auto-fetch', on ? '1' : '0'); } catch {}
     clearInterval(autoTimer);
     autoTimer = on ? setInterval(() => { if (lastData?.ok) doFetch(false); }, 60_000) : 0;
@@ -1746,7 +1770,7 @@ function bindUi() {
     if (on) scheduleAutoFetch(lastData?.repo);
     updateRemoteStatus(lastData);
   }
-  autoBtn.addEventListener('click', () => setAuto(!autoBtn.classList.contains('on')));
+  window.__gittySetAuto = setAuto;
   try { setAuto(!embedded && localStorage.getItem('gitty-auto-fetch') !== '0'); } catch { setAuto(!embedded); }
 
   const styleBtn = $('#style-toggle');
@@ -1765,11 +1789,17 @@ function bindUi() {
       else if (command === 'orient' && (value === 'h' || value === 'v')) setOrientation(value);
       else if (command === 'style' && (value === 'default' || value === 'bauhaus')) applyStyle(value);
       else if (command === 'refresh') refresh();
+      else if (command === 'clear-hover' && (!Number.isFinite(value) || value >= lastHitHoverAt)) { clearPickTrace(); tip.hidden = true; }
+      else if (command === 'scroll') seekScroll(value);
+      else if (command === 'scroll-state') { lastTimelineReport = ''; reportTimeline(); }
+      else if (command === 'mode' && ['local', 'remote'].includes(value)) setMode(value);
+      else if (command === 'switch-repo' && typeof value === 'string') switchRepo(value);
       else if (command === 'key' && ['t', 'f', 'r', 'Escape'].includes(value))
         window.dispatchEvent(new KeyboardEvent('keydown', { key: value }));
       else if (command === 'fold') setFold(value);
     });
     document.addEventListener('pointerdown', () => window.parent.postMessage({ type: 'gitty-pane-activity', pane }, '*'));
+    document.addEventListener('pointerover', event => window.parent.postMessage({ type: 'gitty-pane-pointer', pane, at: performance.timeOrigin + event.timeStamp }, '*'));
     window.parent.postMessage({ type: 'gitty-pane-ui-ready', pane }, '*');
   }
 
@@ -1779,21 +1809,7 @@ function bindUi() {
     resizeTimer = setTimeout(() => { if (lastData) render(lastData); }, 80);
   });
 
-  // 竖版左右边缘拖拽调宽（WebView 无边框窗口没有系统 resize 边）
-  const bindResize = (selector, direction) => {
-    const el = $(selector);
-    if (!el) return;
-    el.addEventListener('pointerdown', (e) => {
-      if (!isTauri || !document.documentElement.matches('.tauri-linux, .tauri-windows')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const inv = (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke)
-        || (window.__TAURI__ && (window.__TAURI__.core?.invoke || window.__TAURI__.invoke));
-      if (inv) inv('plugin:window|start_resize_dragging', { direction }).catch((err) => console.error(err));
-    });
-  };
-  bindResize('#resize-e', 'East');
-  bindResize('#resize-w', 'West');
+  bindNativeResize();
 
   placeTimeline();
   updateOrientButton();
@@ -1828,8 +1844,8 @@ function updateOrientButton() {
   });
 }
 function setOrientation(next) {
+  if (next !== orientation || embedded) { historyPinned = false; lastUserScroll = -Infinity; progTarget = -1; }
   orientation = next;
-  if (embedded) { lastUserScroll = -Infinity; progTarget = -1; }
   if (!embedded) try { localStorage.setItem('gitty-orient', next); } catch {}
   document.documentElement.dataset.orient = next;
   placeTimeline();
@@ -1845,14 +1861,12 @@ function setOrientation(next) {
 window.__gittySetOrientation = setOrientation;
 
 function setMode(mode) {
+  clearPickTrace();
+  $('#tip').hidden = true;
   document.documentElement.dataset.mode = mode;
   const toggle = $('#mode-toggle');
-  toggle.dataset.active = mode;
-  toggle.querySelectorAll('button[data-mode]').forEach((b) => {
-    const on = b.dataset.mode === mode;
-    b.classList.toggle('on', on);
-    b.setAttribute('aria-pressed', String(on));
-  });
+  paintMode(toggle, mode);
+  if (embedded) window.parent.postMessage({ type: 'gitty-pane-mode', mode }, '*');
   // 两套视角的名字/当前分支标记靠 CSS 显隐，切换后重新量一次
   if (isH()) requestAnimationFrame(() => {
     fitHorizontalChips(lastLayout ? lastLayout.svgW : 0);
@@ -1875,28 +1889,22 @@ function syncStyleButton() {
   btn.dataset.style = bauhaus ? 'bauhaus' : 'default';
 }
 
+window.__gittySetStyle = style => applyStyle(style);
+
 function applyStyle(style, persist = true) {
-  const bauhaus = style === 'bauhaus';
-  document.documentElement.dataset.style = bauhaus ? 'bauhaus' : 'default';
-  // 两套主题各自是完整样式表：同一时刻只让一张生效
-  const d = document.getElementById('theme-default');
-  const b = document.getElementById('theme-bauhaus');
-  if (d) d.media = bauhaus ? 'not all' : 'all';
-  if (b) b.media = bauhaus ? 'all' : 'not all';
-  if (persist) {
-    try { localStorage.setItem('gitty-style', bauhaus ? 'bauhaus' : 'default'); } catch {}
-  }
+  applyTheme(style, persist);
   syncStyleButton();
   // 调色板、节点/玻璃带/标签的 JS 内联样式也要按主题重算
   chainColors.clear();
   if (lastData) render(lastData);
 }
 
+let remoteBusy = false, remoteDetail = '', remoteTransport = '';
 let scheduleAutoFetch = () => {};
 let clientFetchFailure = null;
 function updateRemoteStatus(data) {
   const badge = $('#remote-status');
-  if (!badge || $('#fetch')?.classList.contains('busy')) return;
+  if (!badge || remoteBusy) return;
   let state = data?.remoteSync;
   if (clientFetchFailure && clientFetchFailure.repo === data?.repo && clientFetchFailure.time > (state?.checkedAt || 0)) {
     state = { ...state, ok: false, error: clientFetchFailure.error };
@@ -1904,7 +1912,7 @@ function updateRemoteStatus(data) {
   const stamp = time => time ? new Date(time).toLocaleTimeString('zh-CN', { hour12: false }) : '尚无';
   if (!state) {
     badge.textContent = '远端未检查'; badge.dataset.state = 'unknown';
-    badge.title = '当前仅显示本地保存的远端快照。AUTO 开启时每 60 秒检查一次；FETCH 立即检查。';
+    badge.title = '当前显示本地保存的远端快照；后台每 60 秒自动检查，R 立即刷新远端。';
   } else if (!state.ok) {
     badge.textContent = '远端检查失败'; badge.dataset.state = 'error';
     badge.title = `远端状态可能过期；上次成功：${stamp(state.lastSuccessAt)}\n${state.error || ''}`;
@@ -1915,8 +1923,21 @@ function updateRemoteStatus(data) {
     badge.textContent = '远端已检查'; badge.dataset.state = 'ok';
     badge.title = `最近成功检查：${new Date(state.checkedAt).toLocaleString()}。圆圈表示该远端快照已包含提交；不是推送按钮。`;
   }
+  if (remoteTransport && remoteDetail) badge.title += '\n' + remoteDetail;
+  $('#status').dataset.remote = badge.dataset.state;
+  $('#status').dataset.transport = remoteTransport;
+  $('#status').title = badge.title;
 }
 
+let lastPaneState = '';
+function reportPaneState(data, error = '') {
+  if (!embedded) return;
+  const state = { repo: data?.repo || '', error, remote: $('#status').dataset.remote || 'unknown', title: $('#status').title };
+  const key = JSON.stringify(state);
+  if (key === lastPaneState) return;
+  lastPaneState = key;
+  window.parent.postMessage({ type: 'gitty-pane-repo', ...state }, '*');
+}
 let refreshInFlight = null;
 let refreshQueued = false;
 let repoGeneration = 0;
@@ -1942,6 +1963,7 @@ async function refreshOnce() {
       && (!data.commits.length || (lastLayout?.viewportW === $('#scroll').clientWidth
         && lastLayout?.viewportH === $('#scroll').clientHeight));
     lastRevision = data.revision;
+    if (data.repo !== lastRepo) { historyPinned = false; lastUserScroll = -Infinity; progTarget = -1; }
     lastRepo = data.repo;
     if (same) {
       lastData = data;
@@ -1953,17 +1975,21 @@ async function refreshOnce() {
     updateRemoteStatus(data);
     scheduleAutoFetch(data.repo);
     $('#status').className = 'status';
-    $('#status').title = '已连接';
+    $('#status').title = $('#remote-status')?.title || '已连接';
+    $('#status').dataset.remote = $('#remote-status')?.dataset.state || 'unknown';
+    reportPaneState(data);
   } catch (error) {
     if (generation !== repoGeneration) return;
     $('#status').className = 'status offline';
     $('#status').title = error.message;
+    reportPaneState(lastData, error.message);
     if (!lastData) {
       const empty = $('#empty');
       empty.hidden = false;
       empty.innerHTML = `<div class="empty-title">${connection.error ? '本地服务未能启动' : '点击上方路径框选择一个 Git 仓库'}</div><div class="empty-hint">${esc(error.message)}</div>`;
       $('#graph').hidden = true;
       $('#timeline').hidden = true;
+      tlGeom = { len: 0, view: 0, total: 0 }; reportTimeline();
       $('#repo-label').textContent = '选择 Git 仓库';
       $('#repo').classList.add('needs-repo');
     }

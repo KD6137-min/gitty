@@ -2,6 +2,8 @@
 html.tauri-windows { --dock-border: 1px; }
 html.tauri-windows[data-style="bauhaus"] { --dock-border: 3px; }
 html.tauri-windows .radar { border-radius: 0; }
+/* Both shells fill the actual native client area, not a rounded 315 CSS px. */
+html.tauri[data-orient="h"] .radar { height: 100%; }
 html.tauri-windows[data-orient="h"][data-h-edge="top"] .radar {
   border-top: 0; border-bottom: var(--dock-border) solid var(--hair);
 }
@@ -35,23 +37,27 @@ html.tauri-windows[data-orient="h"] .scroll::-webkit-scrollbar-thumb {
 .remote-status { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .remote-status[data-state="error"] { color: var(--red); }
 
+/* The right controls occupy the same header column in both workspace modes. */
+.view-controls { display: flex; flex: none; align-items: center; gap: 14px; }
+html[data-orient="v"] .h-right { justify-content: flex-end; gap: 14px; }
 /* Two independent repository radars share the Windows bottom strip. */
-#split-toggle { display: none; }
-html.tauri-windows:not(.embedded) #split-toggle { display: inline-flex; align-items: center; }
-html.embedded, html.embedded body { height: 100%; min-width: 0; overflow: hidden; }
-html.embedded .radar { width: 100%; height: 100%; background: #1e1e1b; border: 0; border-radius: 0; box-shadow: none; }
-html.embedded header { grid-template-columns: minmax(0, 1fr) auto; height: 42px; padding: 0 10px; gap: 8px; }
-html.embedded .h-left { min-width: 0; width: 100%; }
-html.embedded .repo-wrap { flex: 1 1 auto; max-width: none; }
-html.embedded .h-right { gap: 7px; }
-html.embedded .brand, html.embedded .timeline, html.embedded .shortcuts,
-html.embedded .fetch-group,
-html.embedded #graph-key, html.embedded #orient, html.embedded #orient-toggle,
-html.embedded #split-toggle, html.embedded #style-toggle, html.embedded #auto,
-html.embedded #wt { display: none !important; }
-html.embedded .repo-menu { max-width: calc(100vw - 24px); }
+.workspace-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 5px; font: 600 11px system-ui, "Microsoft YaHei", sans-serif; letter-spacing: 0; }
+.workspace-icon { display: inline-block; width: 15px; height: 12px; border: 1px solid currentColor; border-radius: 2px; position: relative; }
+.workspace-icon::after { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; border-left: 1px solid currentColor; }
+/* Native settings live in the tray. Browser preview retains the same clean bar. */
+html:not(.tauri) #orient, html:not(.tauri) #orient-toggle, html:not(.tauri) #style-toggle,
+html.tauri-windows #orient, html.tauri-windows #orient-toggle, html.tauri-windows #style-toggle { display: none !important; }
+html.tauri:not(.tauri-windows) #split-toggle { display: none; }
+html[data-style="bauhaus"] .workspace-toggle { border-radius: 0; }
+.status[data-remote="error"] { background: var(--red); }
+html.embedded, html.embedded body { width: 100%; height: 100%; min-width: 0; overflow: hidden; background: transparent !important; }
+html.embedded .radar { width: 100%; height: 100%; background: transparent !important; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html.embedded header { display: none !important; }
 html.embedded .scroll { scrollbar-width: auto; scrollbar-gutter: stable; }
 html.embedded .scroll::-webkit-scrollbar { display: block; width: 8px; height: 8px; }
-
 html.embedded[data-orient="v"] .scroll { right: 0; }
-html.embedded[data-style="bauhaus"] .radar { background: #F2EEE3; }
+
+/* Both shells use the same timeline rule, marks and diamond cursor. */
+.pane-timeline .tl-view { pointer-events: none; }
+.pane-timeline:focus-visible { outline: 1px solid var(--muted); outline-offset: 4px; }
+.pane-timeline.static { cursor: default; }

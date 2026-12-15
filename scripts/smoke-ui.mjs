@@ -49,13 +49,13 @@ try {
   // Switching from an empty repository must not reintroduce hidden measurement.
   const original = await page.evaluate(() => structuredClone(window.__smoke.data()));
   let graphFixture = { ...original, commits: [], refs: [], tags: [], graphKey: 'empty-layout-test' };
-  await page.route('**/api/graph', route => route.fulfill({ json: graphFixture }));
+  await page.route('**/api/graph?*', route => route.fulfill({ json: graphFixture }));
   await page.evaluate(() => window.__smoke.refresh());
   assert.equal(await page.locator('#graph').isVisible(), false);
   graphFixture = original;
   await page.evaluate(() => window.__smoke.refresh());
   size = await measured(); assert.deepEqual(size.measured, size.actual);
-  await page.unroute('**/api/graph');
+  await page.unroute('**/api/graph?*');
   const dense = await page.evaluate(() => {
     const commits = [{ hash: 'base', parents: [], time: 0, subject: 'base' }];
     const refs = [{ name: 'main', hash: 'base', kind: 'local', current: true }];
@@ -81,7 +81,7 @@ try {
   await page.locator('#mode-toggle [data-mode="remote"]').click();
   assert.equal(await page.locator('html').getAttribute('data-mode'), 'remote');
   await page.screenshot({ path: join(output, 'windows-horizontal-remote.png') });
-  await page.locator('#style-toggle').click();
+  await page.evaluate(() => window.__gittySetStyle(document.documentElement.dataset.style === 'bauhaus' ? 'default' : 'bauhaus'));
   assert.equal(await page.locator('html').getAttribute('data-style'), 'bauhaus');
   await page.screenshot({ path: join(output, 'windows-horizontal-bauhaus.png') });
   await page.reload(); await page.waitForFunction(() => window.__smoke?.data()?.ok);
@@ -98,7 +98,7 @@ try {
   assert.equal(width, 640, 'desktop vertical canvas fills the resizable native window');
   assert.equal(await page.locator('#resize-e').isVisible(), true, 'Bauhaus must retain native resize handle');
   await page.screenshot({ path: join(output, 'windows-vertical-bauhaus.png') });
-  await page.locator('#style-toggle').click();
+  await page.evaluate(() => window.__gittySetStyle(document.documentElement.dataset.style === 'bauhaus' ? 'default' : 'bauhaus'));
   await page.screenshot({ path: join(output, 'windows-vertical-dark.png') });
   // Exercise graph semantics against small deterministic DAGs in the actual browser.
   const semantics = await page.evaluate(() => {
@@ -112,19 +112,19 @@ try {
   });
   assert.deepEqual(semantics, { mergedRemoteKept: true, finite: true, childBeforeParent: true });
   // Test user-visible fallback status without depending on external networking.
-  await page.route('**/api/fetch', route => route.fulfill({ json: { ok: true, repo: 'test-repo', remotes: [
+  await page.route('**/api/fetch?*', route => route.fulfill({ json: { ok: true, repo: 'test-repo', remotes: [
     { remote: 'origin', ok: true, fallback: true, transport: 'https' }
   ] } }));
-  await page.locator('#fetch').click();
-  await page.waitForFunction(() => document.querySelector('#fetch').dataset.transport === 'https-fallback');
+  await page.evaluate(() => window.__gittyFetch());
+  await page.waitForFunction(() => document.querySelector('#status').dataset.transport === 'https-fallback');
   assert.match(await page.locator('#notice').textContent(), /SSH 失败.*HTTPS/);
-  assert.match(await page.locator('#fetch').getAttribute('title'), /远程地址未修改/);
-  await page.unroute('**/api/fetch');
-  await page.route('**/api/fetch', route => route.fulfill({ json: { ok: false, error: 'SSH：Permission denied (publickey)\nHTTPS：Authentication failed', remotes: [] } }));
-  await page.locator('#fetch').click();
+  assert.match(await page.locator('#status').getAttribute('title'), /远程地址未修改/);
+  await page.unroute('**/api/fetch?*');
+  await page.route('**/api/fetch?*', route => route.fulfill({ json: { ok: false, error: 'SSH：Permission denied (publickey)\nHTTPS：Authentication failed', remotes: [] } }));
+  await page.evaluate(() => window.__gittyFetch());
   await page.waitForFunction(() => document.querySelector('#notice').textContent.includes('Authentication failed'));
-  assert.match(await page.locator('#fetch').getAttribute('title'), /SSH：[\s\S]*HTTPS：/);
-  assert.equal(await page.locator('#fetch').textContent(), 'FETCH');
+  assert.match(await page.locator('#status').getAttribute('title'), /SSH：[\s\S]*HTTPS：/);
+  assert.equal(await page.locator('#fetch, #auto, #graph-key, .shortcuts').count(), 0);
   const remoteSemantics = await page.evaluate(() => {
     const c=(hash,parents,time)=>({hash,parents,time,authorTime:1,author:'Test',email:'t@x',subject:hash});
     const commits=[c('tip',['merge'],6),c('merge',['r2','local'],5),c('r2',['r1'],4),c('r1',['base'],3),c('local',['base'],2),c('unpushed',['base'],2),c('base',[],1)];
@@ -163,24 +163,54 @@ try {
   assert.ok(anchors.local.some(x=>x.hash==='local'&&x.text.includes('topic')));
   assert.ok(anchors.remote.some(x=>x.hash==='remote2'&&x.text.includes('origin/topic')));
   assert.ok(anchors.remote.some(x=>x.hash==='remote1'&&x.text.includes('origin/other')));
-  // A matching subject/author timestamp must never move a real branch ref to a
-  // rebased/cherry-picked copy. This exercises render, not just layout.
-  const preserved = await page.evaluate(() => {
-    const base={authorTime:1,author:'T',email:'t@x',subject:'same change'};
-    const data={ok:true,repo:'test',commits:[{...base,hash:'old',parents:[],time:1},{...base,hash:'copy',parents:[],time:2},{...base,hash:'new-tip',parents:['copy'],time:3,subject:'later'}],
-      refs:[{name:'old-branch',hash:'old',kind:'local',upstream:''},{name:'main',hash:'new-tip',kind:'local',upstream:''}],tags:[],status:{}};
-    window.__smoke.render(data);return data.refs[0].hash;
+  // EasyGrade regression: metadata-equivalent cherry-picks are not merge
+  // parents. An unnamed copy later merged into main used to trigger fake rebase
+  // links; keep the real two-parent merge while removing ALL copy annotations.
+  const copyRelations = await page.evaluate(() => {
+    const same = { authorTime: 10, author: 'T', email: 't@x', subject: 'same change' };
+    const c = (hash, parents, time, subject = hash) => ({ hash, parents, time, subject });
+    const data = { ok: true, repo: 'copy-relations', commits: [
+      c('base', [], 1), { ...same, hash: '805d832', parents: ['base'], time: 2 },
+      { ...same, hash: 'copy', parents: ['base'], time: 3 }, c('work', ['base'], 4),
+      c('d9be4ab', ['work', 'copy'], 5), { ...same, hash: '720728a', parents: ['d9be4ab'], time: 6 },
+    ], refs: [{ name: 'source', hash: '805d832', kind: 'local', upstream: '' },
+      { name: 'main', hash: '720728a', kind: 'local', upstream: '', current: true }], tags: [], status: {} };
+    const byHash = new Map(data.commits.map(c => [c.hash, c]));
+    const results = [];
+    for (const style of ['default', 'bauhaus']) for (const orient of ['h', 'v'])
+      for (const fold of [false, true]) for (const mode of ['local', 'remote']) {
+        window.__gittySetStyle(style); window.__gittySetOrientation(orient);
+        window.__gittySetFold(fold); document.documentElement.dataset.mode = mode;
+        window.__smoke.render(data);
+        const edges = [...document.querySelectorAll('#frontEdges [data-child][data-parent]')];
+        results.push({ style, orient, fold, mode, ref: data.refs[0].hash,
+          annotations: document.querySelectorAll('#rebaseLinks, .rebase-link, .rebase-label, .rebase-links').length,
+          allEdgesReal: edges.every(e => byHash.get(e.dataset.child)?.parents.includes(e.dataset.parent)),
+          pickedParents: edges.filter(e => e.dataset.child === '720728a').map(e => e.dataset.parent),
+          mergeParents: edges.filter(e => e.dataset.child === 'd9be4ab').map(e => e.dataset.parent).sort(),
+          pickedMergeShape: document.querySelectorAll('#frontDots .merge-node[data-hash="720728a"]').length,
+          realMergeShape: document.querySelectorAll('#frontDots .merge-node[data-hash="d9be4ab"]').length,
+          sourceKept: !!document.querySelector('#frontDots [data-hash="805d832"]'),
+        });
+      }
+    window.__gittySetStyle('default'); window.__gittySetOrientation('h');
+    return results;
   });
-  assert.equal(preserved,'old');
+  for (const result of copyRelations) {
+    assert.equal(result.ref, '805d832'); assert.equal(result.annotations, 0, JSON.stringify(result));
+    assert.equal(result.allEdgesReal, true); assert.equal(result.sourceKept, true);
+    assert.deepEqual(result.pickedParents, ['d9be4ab']); assert.deepEqual(result.mergeParents, ['copy', 'work']);
+    assert.equal(result.pickedMergeShape, 0); assert.equal(result.realMergeShape, 1);
+  }
   // Fresh storage defaults to AUTO and checks immediately; network is mocked.
   const autoPage=await browser.newPage({viewport:{width:1600,height:315}});
   let autoCalls=0;
-  await autoPage.route('**/api/fetch',route=>{autoCalls++;return route.fulfill({json:{ok:true,remotes:[]}});});
+  await autoPage.route('**/api/fetch?*',route=>{autoCalls++;return route.fulfill({json:{ok:true,remotes:[]}});});
   await autoPage.goto(url);
-  await autoPage.waitForFunction(()=>document.querySelector('#auto').classList.contains('on'));
+  await autoPage.waitForFunction(()=>document.documentElement.dataset.autoFetch === 'on');
   for(let i=0;i<100&&autoCalls===0;i++)await autoPage.waitForTimeout(50);
   assert.equal(autoCalls,1,'AUTO checks the initial repository immediately');
-  await autoPage.locator('#auto').click();
+  await autoPage.evaluate(() => window.__gittySetAuto(false));
   assert.equal(await autoPage.evaluate(()=>localStorage.getItem('gitty-auto-fetch')),'0');
   await autoPage.close();
   assert.deepEqual(errors, []);

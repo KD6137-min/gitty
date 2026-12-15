@@ -1,3 +1,4 @@
+import { checkPaneTimelines, checkSplitHeader, headerGeometry, timelineAppearance, checkTimelineBoundaryRatios } from './check-pane-timelines.mjs';
 // End-to-end check of the extracted Windows bundle, including cross-origin WebView2 frames.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
@@ -39,12 +40,26 @@ try {
   assert.equal((await fetch(connection.url + '/api/repos')).status, 401);
   const header = { 'Content-Type': 'application/json', 'X-Gitty-Token': connection.token };
   const demo = resolve('demo/showcase');
-  await left.locator('#repo-label').filter({ hasText: /Gitty/i }).waitFor({ timeout: 15000 });
-  await right.locator('#repo').click();
-  await right.locator('#repo-path').fill(demo);
-  await right.locator('#repo-path').press('Enter');
-  await right.locator('#repo-label').filter({ hasText: /showcase/ }).waitFor({ timeout: 15000 });
-  assert.match(await left.locator('#repo-label').innerText(), /Gitty/i);
+  await left.locator('#repo-label').filter({ hasText: /Gitty/i }).waitFor({ state: 'attached', timeout: 15000 });
+  await page.locator('#repo').click();
+  await page.locator('[data-pane=right]').click();
+  await page.locator('#repo-path').fill(demo);
+  await page.locator('#repo-path').press('Enter');
+  await right.locator('#repo-label').filter({ hasText: /showcase/ }).waitFor({ state: 'attached', timeout: 15000 });
+  assert.match(await left.locator('#repo-label').textContent(), /Gitty/i);
+  assert.equal(await left.locator('#repo').isVisible(), false);
+  assert.equal(await right.locator('#repo').isVisible(), false);
+  assert.equal(await page.locator('#health, #fetch, #auto, #style, #graph-key, .shortcuts').count(), 0);
+  assert.equal(await page.locator('.brand-mark').count(), 1);
+  assert.equal(await page.locator('.radar').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(18, 18, 16, 0.22)');
+  for (const frame of [left, right]) {
+    assert.equal(await frame.locator('header').isVisible(), false);
+    for (const selector of ['html','body','.radar']) assert.equal(await frame.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+  }
+  await page.locator('#mode-left [data-mode=remote]').click();
+  await left.locator('html[data-mode=remote]').waitFor({ state: 'attached' });
+  assert.equal(await right.locator('html').getAttribute('data-mode'), 'local');
+  await page.locator('#mode-left [data-mode=local]').click();
   const [repoL, repoR] = await Promise.all(['left','right'].map(async pane =>
     (await (await fetch(connection.url + `/api/repos?pane=${pane}`, { headers: header })).json()).current));
   assert.equal(resolve(repoL), root); assert.equal(resolve(repoR), demo);
@@ -54,34 +69,70 @@ try {
     fetched.push(new URL(route.request().url()).searchParams.get('pane'));
     route.fulfill({ json: { ok: true, repo: demo, remotes: [] } });
   });
-  await page.locator('#auto').click();
-  await page.locator('header #fetch').click();
-  await page.waitForFunction(() => !document.querySelector('#fetch').classList.contains('busy'));
+  await page.evaluate(() => window.__gittySetAuto(false));
+  await page.waitForFunction(() => document.querySelector('#status-left').dataset.remote !== 'checking' && document.querySelector('#status-right').dataset.remote !== 'checking');
+  await page.evaluate(() => window.__gittyFetch());
+  for (let i = 0; i < 100 && fetched.length < 2; i++) await delay(50);
   assert.deepEqual(fetched.sort(), ['left', 'right']);
-  await page.locator('#style').click();
+  await page.evaluate(() => window.__gittySetStyle(document.documentElement.dataset.style === 'bauhaus' ? 'default' : 'bauhaus'));
   await right.locator('html[data-style=bauhaus]').waitFor();
   await left.locator('html[data-style=bauhaus]').waitFor();
-  await page.locator('#style').click();
-  await page.locator('#orientation button[data-orient=v]').click();
+
+  await checkSplitHeader(page);
+  await page.evaluate(() => window.__gittySetStyle(document.documentElement.dataset.style === 'bauhaus' ? 'default' : 'bauhaus'));
+  const horizontalSize = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+  await page.evaluate(() => window.__gittySetOrientation('v'));
+  await page.waitForFunction(size => innerHeight > size.h && innerWidth < size.w, horizontalSize);
   await right.locator('html[data-orient=v]').waitFor();
   await left.locator('html[data-orient=v]').waitFor();
   assert.equal(await page.locator('#divider').getAttribute('aria-orientation'), 'horizontal');
   const output = resolve('artifacts/smoke'); mkdirSync(output, { recursive: true });
   await page.screenshot({ path: join(output,'native-split-vertical.png') });
-  await page.locator('#orientation button[data-orient=h]').click();
+  await page.evaluate(() => window.__gittySetOrientation('h'));
   await right.locator('html[data-orient=h]').waitFor();
   await left.locator('#canvas circle').first().waitFor({ state: 'attached' });
   await right.locator('#canvas circle').first().waitFor({ state: 'attached' });
   await page.waitForTimeout(800);
-  assert.match(await left.locator('#repo-label').innerText(), /Gitty/i);
+  assert.match(await left.locator('#repo-label').textContent(), /Gitty/i);
+  assert.equal(await left.locator('#repo').isVisible(), false);
+  assert.equal(await right.locator('#repo').isVisible(), false);
+  assert.equal(await page.locator('#health, #fetch, #auto, #style, #graph-key, .shortcuts').count(), 0);
+  assert.equal(await page.locator('.brand-mark').count(), 1);
+  assert.equal(await page.locator('.radar').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(18, 18, 16, 0.22)');
+  for (const frame of [left, right]) {
+    assert.equal(await frame.locator('header').isVisible(), false);
+    for (const selector of ['html','body','.radar']) assert.equal(await frame.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+  }
+  await page.locator('#mode-left [data-mode=remote]').click();
+  await left.locator('html[data-mode=remote]').waitFor({ state: 'attached' });
+  assert.equal(await right.locator('html').getAttribute('data-mode'), 'local');
+  await page.locator('#mode-left [data-mode=local]').click();
   await page.locator('#divider').evaluate(node => {
     node.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
   });
   const ratio = await page.evaluate(() => localStorage.getItem('gitty-split-ratio'));
   assert.equal(ratio, '45');
+  await checkSplitHeader(page);
+  await checkTimelineBoundaryRatios(page);
+  await checkPaneTimelines(page);
+  const defaultGeometry = await headerGeometry(page);
+  const defaultTimeline = await timelineAppearance(page);
   await page.screenshot({ path: join(output,'native-split.png') });
+  await page.evaluate(() => window.__gittySetStyle('bauhaus'));
+  await left.locator('html[data-style=bauhaus]').waitFor();
+  const bauhausGeometry = await headerGeometry(page);
+  const bauhausTimeline = await timelineAppearance(page);
+  await checkSplitHeader(page);
+  await page.evaluate(() => window.__gittySetStyle('default'));
   await page.locator('#single').click();
   await page.locator('#split-toggle').waitFor({ state: 'visible' });
+  assert.deepEqual(await headerGeometry(page), defaultGeometry);
+  assert.deepEqual(await timelineAppearance(page), defaultTimeline);
+  assert.equal(await page.locator('.tl-window').count(), 0);
+  await page.evaluate(() => window.__gittySetStyle('bauhaus'));
+  assert.deepEqual(await headerGeometry(page), bauhausGeometry);
+  assert.deepEqual(await timelineAppearance(page), bauhausTimeline);
+  await page.evaluate(() => window.__gittySetStyle('default'));
   await page.locator('#split-toggle').click();
   await page.locator('#divider').waitFor({ state: 'visible' });
   assert.deepEqual(errors, []);

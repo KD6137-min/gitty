@@ -1,0 +1,46 @@
+/* Split-only geometry. Colors, materials, typography and controls come from
+   the same style.css / bauhaus.css / windows.css used by the single view. */
+html.split, html.split body { width: 100%; height: 100%; min-width: 0; overflow: hidden; }
+/* Inherit the same radar height, 48px border-box header and auto grid row as
+   single mode. Native client height can be fractional at non-100% DPI. */
+html.split .split-workspace { width: 100%; }
+html.split .h-left { min-width: 0; justify-self: start; }
+html.split .h-right { flex: none; }
+.split-navigation { display: grid; grid-template-columns: auto minmax(0, var(--left-timeline-width, 1fr)) minmax(0, 1fr); align-items: center; gap: 20px; min-width: 0; }
+.pane-view[data-view-pane="left"] { justify-self: start; }
+.pane-view[data-view-pane="right"] { justify-self: end; }
+html.split .pane-timeline { display: block; position: relative; inset: auto; width: 100%; max-width: none; height: 20px; }
+html.split[data-orient="v"] .split-navigation { flex: 1 1 0; }
+html.split[data-orient="v"] .h-right { flex: none; }
+html.split .repo-wrap { flex: 0 1 180px; max-width: 180px; }
+#repo-side { font-size: 10px; opacity: .65; flex: none; }
+.repo-targets { display: flex; gap: 4px; margin-bottom: 8px; }
+.repo-targets button { flex: 1; }
+#repo-notice { color: var(--red); font-size: 11px; overflow-wrap: anywhere; margin-top: 6px; }
+html.split .repo-menu { width: min(340px, calc(100vw - 24px)); max-width: none; }
+/* Header media rules from a single vertical view must not reposition this picker. */
+html.split[data-orient="v"] .repo-menu { left: 0; right: auto; }
+.panes { position: relative; display: flex; min-height: 0; min-width: 0; flex: 1; }
+.pane { position: relative; flex: none; min-width: 0; min-height: 0; overflow: hidden; }
+.pane iframe { display: block; border: 0; width: 100%; height: 100%; background: transparent; color-scheme: normal; }
+.divider { position: absolute; left: calc(var(--split-ratio, 50%) - 4px); top: 0; bottom: 0; width: 8px; z-index: 5; cursor: col-resize; background: transparent; touch-action: none; outline: none; }
+.divider:focus-visible { outline: 1px dashed var(--muted); outline-offset: -2px; }
+.panes.vertical { flex-direction: column; }
+.panes.vertical .divider { left: 0; right: 0; top: calc(var(--split-ratio, 50%) - 4px); bottom: auto; width: 100%; height: 8px; cursor: row-resize; }
+#error { padding: 18px; color: var(--red); }
+@media (max-width: 640px) {
+  html.split header { padding: 0 10px; }
+  html.split .brand { gap: 8px; font-size: 17px; }
+  html.split .h-left { gap: 10px; }
+  html.split .repo-wrap { flex: 0 1 130px; max-width: 130px; }
+}
+
+@media (max-width: 900px) {
+  .split-navigation { gap: 10px; }
+}
+@media (max-width: 640px) {
+  html.split header { column-gap: 8px; }
+  html.split .brand > span:last-child { display: none; }
+  html.split .repo-wrap { max-width: 88px; }
+  .split-navigation { gap: 6px; }
+}

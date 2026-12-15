@@ -43,6 +43,8 @@ try {
   const api=(path,options={})=>fetch(connection.url+path,{...options,headers:{'X-Gitty-Token':connection.token,...options.headers}});
   const changed=await (await api('/api/repo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:root})})).json();
   assert.equal(changed.ok,true);
+  // Windows starts in split mode; this suite verifies the single-pane tray controls.
+  await page.goto(new URL('/index.html', page.url()).href);
   await page.waitForFunction(()=>!document.querySelector('#graph').hidden,{},{timeout:15000});
   const state=native(); results.horizontal=state; console.log("Native geometry: "+JSON.stringify(state));
   assert.ok(state.tray,'native tray created');
@@ -61,7 +63,7 @@ try {
   const vertical=native();results.vertical=vertical;
   assert.equal(vertical.rect.Bottom,vertical.work.Bottom); assert.equal(vertical.rect.Top,vertical.work.Top);
   assert.ok(Math.abs(vertical.rect.Right-vertical.rect.Left-(vertical.work.Right-vertical.work.Left)/2)<=1);
-  await page.locator('#style-toggle').click();await delay(200);
+  command('包豪斯风格');await page.waitForFunction(()=>document.documentElement.dataset.style==='bauhaus');await delay(200);
   assert.equal(await page.locator('#resize-e').isVisible(),true);
   await page.screenshot({path:join(outputs,'native-windows-vertical-bauhaus.png')});
   assert.equal(JSON.parse(readFileSync(join(profile,'windows-dock.json'),'utf8')).vertical,true);
@@ -77,11 +79,11 @@ try {
     assert.equal((await (await api('/api/repo', { method: 'POST', body: JSON.stringify({ path: repo }) })).json()).ok, true);
     // Click the installed WebView UI, not a source-only mock/API implementation.
     const response = page.waitForResponse(r => r.url().endsWith('/api/fetch'), { timeout: 190000 });
-    await page.locator('#fetch').click();
+    await page.evaluate(() => window.__gittyFetch());
     const result = await (await response).json();
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.remotes.find(r => r.remote === 'origin').fallback, process.env.GITTY_SMOKE_EXPECT_FALLBACK === '1');
-    await page.waitForFunction(() => !document.querySelector('#fetch').classList.contains('busy'));
+    await page.waitForFunction(() => document.querySelector('#status').dataset.remote !== 'checking');
     if (process.env.GITTY_SMOKE_EXPECT_FALLBACK === '1') assert.match(await page.locator('#notice').textContent(), /SSH 失败.*HTTPS/);
     assert.deepEqual(readFileSync(configPath), before.config);
     assert.equal(git('symbolic-ref', '--short', 'HEAD'), before.branch);

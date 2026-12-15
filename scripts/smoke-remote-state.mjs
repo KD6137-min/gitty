@@ -32,7 +32,7 @@ try{
  let graph=await(await api('/api/graph')).json();
  if(graph.repo!==repo)assert.equal((await(await api('/api/repo',{method:'POST',body:JSON.stringify({path:repo})})).json()).ok,true);
  await page.waitForFunction(()=>document.querySelector('#canvas .node'));
- if(!await page.locator('#auto').evaluate(el=>el.classList.contains('on')))await page.locator('#auto').click();
+ await page.evaluate(() => window.__gittySetAuto(true));
  for(let i=0;i<380;i++){
    graph=await(await api('/api/graph')).json();
    if(graph.remoteSync?.checkedAt>=started&&graph.remoteSync.ok)break;

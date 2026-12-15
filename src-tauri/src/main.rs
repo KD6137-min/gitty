@@ -690,6 +690,9 @@ fn setup_windows_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .text("orient-h", "横版")
         .text("orient-v", "竖版")
         .separator()
+        .text("style-default", "原版风格")
+        .text("style-bauhaus", "包豪斯风格")
+        .separator()
         .item(&history)
         .separator()
         .text("reset-position", "重置窗口位置")
@@ -730,6 +733,14 @@ fn setup_windows_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.eval(&format!(
                         "window.__gittySetOrientation && window.__gittySetOrientation('{next}')"
+                    ));
+                }
+            }
+            "style-default" | "style-bauhaus" => {
+                let next = if event.id().as_ref() == "style-bauhaus" { "bauhaus" } else { "default" };
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval(&format!(
+                        "window.__gittySetStyle && window.__gittySetStyle('{next}')"
                     ));
                 }
             }

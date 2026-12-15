@@ -7,80 +7,12 @@
     <link id="theme-default" rel="stylesheet" href="/style.css" media="all" />
     <link id="theme-bauhaus" rel="stylesheet" href="/bauhaus.css" media="not all" />
     <link rel="stylesheet" href="/windows.css" />
-    <script>
-      (function () {
-        try {
-          var q = new URLSearchParams(location.search).get('style');
-          var saved = localStorage.getItem('gitty-style');
-          var style = q === 'bauhaus' ? 'bauhaus' : q === 'default' ? 'default' : saved === 'bauhaus' ? 'bauhaus' : 'default';
-          document.documentElement.dataset.style = style;
-          document.getElementById('theme-default').media = style === 'bauhaus' ? 'not all' : 'all';
-          document.getElementById('theme-bauhaus').media = style === 'bauhaus' ? 'all' : 'not all';
-        } catch (e) {}
-      })();
-    </script>
+    <link rel="stylesheet" href="/cherry-pick.css" />
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <main class="radar" aria-live="polite">
-      <header data-tauri-drag-region="deep">
-        <div class="h-left">
-          <div class="brand"><span class="brand-mark"></span><span>GITTY</span></div>
-          <div class="repo-wrap">
-            <button id="repo" class="repo" title="切换仓库"><span id="repo-label">正在读取仓库</span><i>▾</i></button>
-            <div id="repo-menu" class="repo-menu" hidden data-tauri-drag-region="false">
-              <div class="repo-menu-title">最近仓库</div>
-              <div id="repo-list" class="repo-list"></div>
-              <div class="repo-menu-input">
-                <input id="repo-path" class="repo-path" placeholder="输入仓库路径（支持 ~），回车打开" />
-                <button type="button" id="repo-browse" class="repo-browse" title="从文件管理器选择文件夹">浏览…</button>
-              </div>
-            </div>
-          </div>
-          <div id="wt" class="wt" hidden></div>
-        </div>
-        <div id="timeline" class="timeline" title="拖动查看历史，实心点是 release" data-tauri-drag-region="false">
-          <svg class="tl-rule" aria-hidden="true"><line /></svg>
-          <div id="tl-marks" class="tl-marks"></div>
-          <div id="tl-view" class="tl-view"></div>
-        </div>
-        <div class="h-right">
-          <div class="h-controls">
-            <div class="shortcuts" aria-hidden="true"><kbd>T</kbd><span>视角</span><kbd>F</kbd><span>聚焦</span><kbd>R</kbd><span>刷新</span></div>
-            <details id="graph-key" class="graph-key" data-tauri-drag-region="false">
-              <summary class="tool-btn">图例</summary>
-              <div class="graph-key-body">
-                <b>节点和连线</b>
-                <span>● 普通提交　◆ / ◇ 合并提交</span>
-                <span>外圆环：已包含在远端快照中</span>
-                <span>短刻度：当前视图的分支尖端</span>
-                <span>共：当前更新路径重叠（连续段只标一次），或多个同类分支尖端指向同一节点</span>
-                <span>实线只连接真实父子提交；线的交叉不代表合并，合并必须落在菱形节点。</span>
-                <span>颜色用于追踪显示路径，不表示提交仅属于该分支。共享的更早公共历史不逐点标记。</span>
-              </div>
-            </details>
-            <div class="fetch-group">
-              <span id="remote-status" class="remote-status" role="status" aria-live="polite" title="圆圈表示最近获取的远端历史；尚未联网检查">远端未检查</span>
-              <button id="fetch" class="tool-btn" title="git fetch --all --prune">FETCH</button>
-              <button id="auto" class="tool-btn" title="每 60 秒自动 fetch">AUTO</button>
-            </div>
-            <button id="split-toggle" class="tool-btn" title="Two repositories">2 REPOS</button>
-            <button id="orient" class="tool-btn" title="切换到竖版">竖</button>
-            <div id="orient-toggle" class="mode-toggle orient-toggle" data-active="h" role="group" aria-label="方向：横 / 竖">
-              <span class="pill" aria-hidden="true"></span>
-              <button type="button" data-orient="h" class="on" aria-pressed="true">横</button>
-              <button type="button" data-orient="v" aria-pressed="false">竖</button>
-            </div>
-            <button id="style-toggle" class="tool-btn" title="切换到包豪斯风格">包豪斯</button>
-            <div id="notice" class="notice" hidden></div>
-            <div class="mode-toggle" id="mode-toggle" data-active="local" role="group" aria-label="视角：本地 / 远端">
-              <span class="pill" aria-hidden="true"></span>
-              <button type="button" data-mode="local" class="on" aria-pressed="true">本地</button>
-              <button type="button" data-mode="remote" aria-pressed="false">远端</button>
-            </div>
-          </div>
-          <div id="status" class="status" title="已连接"></div>
-        </div>
-      </header>
+      <header data-tauri-drag-region="deep"></header>
       <section id="empty" class="empty">正在建立分支雷达…</section>
       <section id="graph" class="graph" hidden>
         <div id="scroll" class="scroll">
@@ -103,9 +35,9 @@
             <g id="frontEdges" class="layer front-edges"></g>
             <g id="rings" class="rings"></g>
             <g id="frontDots" class="layer front-dots"></g>
-            <g id="rebaseLinks" class="rebase-links"></g>
             <g id="sharedNodes" class="shared-nodes"></g>
             <g id="chips" class="chips"></g>
+            <g id="pickTrace" class="pick-trace" aria-hidden="true"></g>
           </svg>
           <div id="hits" class="hits"></div>
         </div>

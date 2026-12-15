@@ -9,8 +9,9 @@ import { promisify } from 'node:util';
 import { randomBytes, createHash } from 'node:crypto';
 import { findGit, isAllowedOrigin, parseStatus, parseNumstat } from './server-runtime.mjs';
 import { createFetchCoordinator, fetchError } from './server-fetch.mjs';
-import { createSemanticReader } from './server-graph.mjs';
+import { createSemanticReader, createCherryPickReader, cherryPickTrailer } from './server-graph.mjs';
 const readSemantics = createSemanticReader();
+const readCherryPicks = createCherryPickReader();
 const remoteSync = new Map();
 const fetchRepository = createFetchCoordinator();
 const exec = promisify(execFile);
@@ -120,12 +121,12 @@ async function readGraph(repo, snapshotRevision) {
   try {
     // 整个 DAG（本地 + 远端引用可达的提交），最新在前，窗口 150 条。
     // 客户端只负责车道/连线；提交归属和 ahead/behind 由 Git 完整历史计算。
-    // at/an/ae 用于识别 rebase / cherry-pick 的“同一改动、不同 hash”副本。
+    // 作者信息只用于展示；摘取关系另行核对操作记录和稳定补丁 ID。
     const head = await git(['rev-parse', '--verify', 'HEAD']).catch(() => '');
-    const raw = await git(['log', '--exclude=refs/stash', '--all', ...(head ? ['HEAD'] : []), `--max-count=${COMMIT_LIMIT}`, '--format=%x1e%H%x1f%P%x1f%ct%x1f%at%x1f%an%x1f%ae%x1f%s']);
+    const raw = await git(['log', '--exclude=refs/stash', '--all', ...(head ? ['HEAD'] : []), `--max-count=${COMMIT_LIMIT}`, '--format=%x1e%H%x1f%P%x1f%ct%x1f%at%x1f%an%x1f%ae%x1f%s%x1f%b']);
     const commits = raw
       ? raw.split('\x1e').filter(Boolean).map((row) => {
-          const [hash, parentText, time, authorTime, author, email, subject] = row.split('\x1f');
+          const [hash, parentText, time, authorTime, author, email, subject, body] = row.split('\x1f');
           return {
             hash,
             parents: parentText ? parentText.split(' ') : [],
@@ -134,6 +135,7 @@ async function readGraph(repo, snapshotRevision) {
             author: (author || '').trim(),
             email: (email || '').trim(),
             subject: (subject || '').trim(),
+            cherryPickHint: cherryPickTrailer(body || ''),
           };
         })
       : [];
@@ -149,7 +151,14 @@ async function readGraph(repo, snapshotRevision) {
     if (head && !refs.some(ref => ref.current)) {
       refs.push({ name: 'HEAD (detached)', hash: head, upstream: '', kind: 'local', current: true });
     }
-    const semantics = await readSemantics({ gitBinary, repo, refs, commits, env: gitEnv });
+    const [semantics, cherryPicks] = await Promise.all([
+      readSemantics({ gitBinary, repo, refs, commits, env: gitEnv }),
+      readCherryPicks({ gitBinary, repo, commits, env: gitEnv }),
+    ]);
+    for (const commit of commits) {
+      delete commit.cherryPickHint;
+      if (cherryPicks.has(commit.hash)) commit.cherryPick = cherryPicks.get(commit.hash);
+    }
     for (const commit of commits) { commit.local = semantics.local.has(commit.hash); commit.remote = semantics.remote.has(commit.hash); }
     for (const ref of refs) if (ref.kind === 'local') Object.assign(ref, semantics.comparisons.get(ref.name));
     // 工作区状态 + 标签（annotated tag 用 *objectname 取它指向的提交）

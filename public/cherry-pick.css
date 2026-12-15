@@ -1,0 +1,6 @@
+/* Shared by both themes, and therefore also by each embedded repository. */
+.cherry-node { pointer-events: none; }
+html[data-mode="local"] .shared-picked-core { display: none; }
+.pick-trace { pointer-events: none; }
+.pick-provenance { fill: none; stroke: var(--ink); stroke-width: 1.1; stroke-opacity: .72; marker-end: url(#pickArrow); }
+.pick-arrow-head { fill: none; stroke: var(--ink); stroke-width: 1.1; stroke-linejoin: round; }
