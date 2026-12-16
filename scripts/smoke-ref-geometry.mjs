@@ -23,6 +23,7 @@ try{
    const L=window.__geometry.L(),errors=[];const pos=new Map([...L.nodes,...L.remoteRings].map(n=>[n.hash,n]));
    const commits=new Map(L.commits.map(c=>[c.hash,c]));
    if(document.querySelector('#rebaseLinks,.rebase-link,.rebase-label,.rebase-links'))errors.push('removed rebase/copy annotations returned');
+   if(document.querySelector('#panels,.glass'))errors.push('removed difference highlight rectangles returned');
    for(const id of ['frontEdges','frontRemote']){
      const edges=[...document.querySelectorAll(`#${id} [data-parent]`)];
      const keys=new Set();
@@ -121,10 +122,10 @@ try{
    const text=await page.locator(`#chips text.chip-${mode}[data-hash="${mode==='local'?'dev-tip':'upstream-dev'}"]`).evaluate(e=>{const c=e.cloneNode(true);c.querySelectorAll('title').forEach(t=>t.remove());return c.textContent;});
    assert.ok(!text.includes(mode==='local'?'dev-tip':'upstrea'),text);
  }
- // All refs synchronized => no divergence panels or differing-tip hash suffix.
+ // Synchronized refs still have no difference frames or differing-tip hash suffix.
  fixture.refs=fixture.refs.filter(r=>r.kind==='local').flatMap(l=>[{...l,ahead:0,behind:0},{name:l.upstream,hash:l.hash,kind:'remote'}]);
  await page.evaluate(f=>window.__geometry.render(f),fixture);await delay(50);
- assert.equal(await page.locator('#panels .glass').count(),0);
+ assert.equal(await page.locator('#panels,.glass').count(),0);
  assert.equal(await page.locator('#chips .ref-hash').count(),0);
  assert.deepEqual(errors,[]);writeFileSync(join(out,'results.json'),JSON.stringify(results,null,2));
  console.log('Ref/edge geometry passed: real history in both orientations, both fold modes, both views; merge/shared ancestry fixture; synchronized refs.');

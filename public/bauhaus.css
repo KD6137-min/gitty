@@ -307,14 +307,12 @@ html.tauri-linux[data-orient="v"] .resize-w:hover { background: rgba(217, 43, 31
    特意不使用 blur：包豪斯用硬边、错位和透明度表达远近，标签永远清晰。 —— */
 .layer { transition: opacity .45s linear; }
 .back-remote, .back-local, .back-dots { transform: translate(2px, 2px); }
-.panels { transition: opacity .45s linear; }
 .rings { transition: opacity .45s linear; opacity: .45; }
 html[data-mode="remote"] .rings { opacity: 1; }
 
 html[data-mode="local"] .back-remote { opacity: .38; }
 html[data-mode="local"] .back-local { opacity: 0; }
 html[data-mode="local"] .back-dots { opacity: 0; }
-html[data-mode="local"] .panels { opacity: 1; }
 html[data-mode="local"] .front-remote { opacity: 0; }
 html[data-mode="local"] .front-edges { opacity: 1; }
 html[data-mode="local"] .front-dots { opacity: 1; }
@@ -322,7 +320,6 @@ html[data-mode="local"] .front-dots { opacity: 1; }
 html[data-mode="remote"] .back-remote { opacity: 0; }
 html[data-mode="remote"] .back-local { opacity: .28; }
 html[data-mode="remote"] .back-dots { opacity: .38; }
-html[data-mode="remote"] .panels { opacity: 1; }
 html[data-mode="remote"] .front-remote { opacity: 1; }
 html[data-mode="remote"] .front-edges { opacity: 0; }
 html[data-mode="remote"] .front-dots { opacity: 0; }
@@ -342,11 +339,6 @@ html[data-mode="remote"] .front-dots { opacity: 0; }
 .remote-ring { fill: none; stroke-width: 1.8; stroke-opacity: .9; }
 html[data-mode="remote"] .remote-ring { stroke-width: 2.4; stroke-opacity: 1; }
 html[data-mode="remote"] .front-remote .remote-line { stroke-width: 2.2; stroke-opacity: 1; }
-
-/* 分歧区间：链色的浅色场，硬边矩形 */
-.glass {
-  fill-opacity: .09; stroke-opacity: .32; stroke-width: 1.2;
-}
 
 /* 名字：不参与任何模糊；纸色描边保证穿过线条时仍清晰 */
 .chips { pointer-events: none; }

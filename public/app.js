@@ -84,7 +84,6 @@ const THEMES = {
     ghostFont: `500 15px ${MONO}`,
     nodeStroke: true,
     nodeRadius: 3.4,
-    panelColor: false,
     tagFill: 'var(--ink)',
     tagColor: '#EDE9DE',
     coneColor: '#EDE9DE',
@@ -101,7 +100,6 @@ const THEMES = {
     ghostFont: "500 14px 'DejaVu Sans Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace",
     nodeStroke: false,
     nodeRadius: 3.8,
-    panelColor: true,
     tagFill: 'var(--yellow)',
     tagColor: '#141414',
     coneColor: '#141414',
@@ -564,7 +562,6 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
   };
 
   const stats = [];
-  const remoteChains = [];
   for (const head of locals) {
     const up = data.refs.find((r) => r.kind === 'remote' && r.name === head.upstream);
     const headLane = laneOf.get(head.hash);
@@ -572,28 +569,9 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     const base = { head, upstream: up ? up.name : '', ...counts, hasUpstream: !!up, inWindow: false };
     if (!up || headLane === undefined || !inWin.has(up.hash)) { stats.push(base); continue; }
     const uChain = chainFrom(up.hash);
-    const lChain = chainFrom(head.hash);
-    const uSet = ancestry([up.hash], byHash).hashes, lSet = ancestry([head.hash], byHash).hashes;
-    const { ahead, behind } = counts;
     const upT = timeOf.get(up.hash);
     stats.push({ ...base, inWindow: true, upT });
-    const remoteOnly = uChain.filter(x => !lSet.has(x));
-    const localOnly = lChain.filter(x => !uSet.has(x));
-    let divOlder = null;
-    for (const x of [...remoteOnly, ...localOnly]) {
-      const t = timeOf.get(x);
-      if (divOlder === null) divOlder = t;
-      else divOlder = h ? Math.min(divOlder, t) : Math.max(divOlder, t);
-    }
-    const localT = timeOf.get(head.hash);
-    const newerT = h ? Math.max(upT, localT) : Math.min(upT, localT);
     for (const x of uChain) addRing(x, headLane, chainColorOf(head.hash), true, chainOf.get(head.hash));
-    // Divergence panels describe ranges only; they must not generate edges.
-    remoteChains.push({
-      kind: 'shadow', lane: headLane, color: chainColorOf(head.hash), chain: chainOf.get(head.hash),
-      ahead, behind, divOlder, newerT,
-      txT: upT, lxT: localT, tipT: upT,
-    });
   }
   const ghostChains = [];
   for (const ch of chains) {
@@ -607,15 +585,8 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
       if (h ? t > timeOf.get(tipHash) : t < timeOf.get(tipHash)) tipHash = x;
     }
     for (const x of ch.commits) addRing(x, lane, ch.color, false, ch.id);
-    const pts = ch.commits.map((x) => pt(x, lane));
     const tipP = pt(tipHash, lane);
     ghostChains.push({ name: ch.name, color: ch.color, chain: ch.id, tipHash, tipX: tipP.x, tipY: tipP.y, tipT: timeOf.get(tipHash) });
-    remoteChains.push({
-      kind: 'ghostLane', lane, color: ch.color, chain: ch.id,
-      ahead: 0, behind: 0, divOlder: h ? Math.min(...pts.map((p) => p.x)) : Math.max(...pts.map((p) => p.y)),
-      newerT: h ? Math.max(...pts.map((p) => p.x)) : Math.min(...pts.map((p) => p.y)),
-      txT: timeOf.get(tipHash), lxT: timeOf.get(tipHash), tipT: timeOf.get(tipHash),
-    });
   }
 
   // A ring means reachable from ANY remote ref, including second/octopus
@@ -656,29 +627,10 @@ function layout(data, viewportW, viewportH, foldMerged = false) {
     }
   }
 
-  // —— 玻璃带 ——
-  const thickness = clamp(laneSize * 0.78, 20, 34) || 26;
-  const panels = [];
-  for (const ch of remoteChains) {
-    if (ch.kind === 'shadow' && ch.ahead === 0 && ch.behind === 0) continue;
-    const older = ch.divOlder ?? (h ? Math.min(ch.newerT, ch.tipT) : Math.max(ch.newerT, ch.tipT));
-    const newer = ch.newerT;
-    const lane = lanePos(ch.lane);
-    if (h) {
-      const x1 = older - thickness / 2;
-      const x2 = newer + thickness / 2;
-      panels.push({ x: x1, y: lane - thickness / 2, w: Math.max(0, x2 - x1), h: thickness, chain: ch.chain, color: ch.color });
-    } else {
-      const y1 = newer - thickness / 2;
-      const y2 = older + thickness / 2;
-      panels.push({ x: lane - thickness / 2, y: y1, w: thickness, h: Math.max(0, y2 - y1), chain: ch.chain, color: ch.color });
-    }
-  }
-
   return {
     viewportW, viewportH, commits, timeOf, laneOf, lanePos, laneSize, svgW, svgH, contentW: timeLen, contentH: timeLen,
-    edges, nodes, stats, remoteChains, remoteExtraEdges, remoteReach,
-    localReach, remoteRings: [...ringMap.values()], panels, chainOf, chainById,
+    edges, nodes, stats, remoteExtraEdges, remoteReach,
+    localReach, remoteRings: [...ringMap.values()], chainOf, chainById,
     locals, current, ghostChains, chainColorOf, laneOfChain, pt,
     laneMaxT, laneMinT, chainMaxT, continuation, picks,
   };
@@ -945,12 +897,6 @@ function render(data) {
   remoteParts.push(...L.remoteExtraEdges.map(edgeEl));
   const ringsHtml = L.remoteRings.map(ringEl).join('');
 
-  const coloredPanels = currentTheme().panelColor;
-  const panelHtml = L.panels.map((p) => coloredPanels
-    ? `<rect class="glass${dim(p.chain)}" x="${S(p.x)}" y="${S(p.y)}" width="${S(Math.max(0, p.w))}" height="${S(Math.max(0, p.h))}" style="fill:${p.color};stroke:${p.color}"/>`
-    : `<rect class="glass${dim(p.chain)}" x="${S(p.x)}" y="${S(p.y)}" width="${S(Math.max(0, p.w))}" height="${S(Math.max(0, p.h))}" rx="${S(Math.min(p.w, p.h) / 2)}"/>`
-  ).join('');
-
   $('#backLocal').innerHTML = edgeHtml;
   $('#backDots').innerHTML = nodeHtml;
   $('#backRemote').innerHTML = remoteParts.join('');
@@ -958,7 +904,6 @@ function render(data) {
   $('#frontEdges').innerHTML = edgeHtml;
   $('#frontDots').innerHTML = nodeHtml;
   $('#rings').innerHTML = ringsHtml;
-  $('#panels').innerHTML = panelHtml;
   const sharedHtml = [];
   for (const hash of sharedMarkers(L.commits, L.continuation.shared)) {
     const point = L.laneOf.has(hash) ? L.pt(hash) : L.remoteRings.find(r => r.hash === hash);
@@ -1026,7 +971,6 @@ function render(data) {
     const t = L.timeOf.get(head.hash);
     if (lane === undefined || drawn.has(lane + ':' + t)) continue;
     drawn.add(lane + ':' + t);
-    const st = L.stats.find((s) => s.head.name === head.name);
     const p = L.pt(head.hash);
     const aliasHeads = L.locals.filter((l) => L.laneOf.get(l.hash) === lane && L.timeOf.get(l.hash) === t && l.name !== head.name);
     const aliases = aliasHeads.map((l) => l.name);
@@ -1043,12 +987,8 @@ function render(data) {
     const labelT = t; // A local branch label stays at its actual tip, not its upstream tip.
     const plan = labelPlan(lane, labelT, head.hash, labelW);
     const lp = isH() ? { x: labelT, y: p.y } : { x: p.x, y: labelT };
-    // 竖版让位：玻璃带顶边会压住名字；尖端有 tag 时也要给 tag 名留出上方空间
-    if (!isH()) {
-      const panelPad = st && st.inWindow && (st.ahead > 0 || st.behind > 0);
-      const tagPad = tagByHash.has(head.hash);
-      lp.y -= panelPad || tagPad ? 12 : 0;
-    }
+    // 竖版仅在尖端有 tag 时为 tag 名留出上方空间。
+    if (!isH() && tagByHash.has(head.hash)) lp.y -= 12;
     const localCls = ' chip-local' + (isCur ? ' current' : '');
     chips.push(chipText(lp.x, lp.y, splitName(head.name), color, chainId, localCls, aliasTxt, isCur, plan.lift, head.hash));
   }

@@ -245,13 +245,12 @@ html.tauri-linux[data-orient="v"] .resize-w:hover { background: rgba(237, 233, 2
 .hits { position: absolute; left: 0; top: 0; pointer-events: none; }
 .hit { position: absolute; width: 26px; height: 26px; transform: translate(-50%, -50%); pointer-events: auto; cursor: default; }
 
-/* —— 图层：远端线（模糊）→ 本地（模糊）→ 玻璃带 → 本地清晰 → 远端线清晰 → 圆环 → 名字 ——
+/* —— 图层：远端线（模糊）→ 本地（模糊）→ 本地清晰 → 远端线清晰 → 圆环 → 名字 ——
    远端圆环始终清晰，与本地同心：共有的提交 = 大圆套小点 */
 .layer { transition: opacity .5s cubic-bezier(.22, .61, .36, 1); }
 .back-remote, .back-local { filter: blur(2.2px); }
 /* 本地点在远端模式下也要看得清：比边少一点模糊 */
 .back-dots { filter: blur(1.2px); }
-.panels { transition: opacity .4s ease; }
 /* 本地在前时，远端圆环做毛玻璃：轻微模糊 + 略降透明度（保持看得见）；远端在前时恢复清晰 */
 .rings { transition: opacity .5s cubic-bezier(.22,.61,.36,1), filter .5s cubic-bezier(.22,.61,.36,1); filter: blur(1.2px); opacity: .9; }
 html[data-mode="remote"] .rings { filter: none; opacity: 1; }
@@ -259,7 +258,6 @@ html[data-mode="remote"] .rings { filter: none; opacity: 1; }
 html[data-mode="local"] .back-remote { opacity: .5; }
 html[data-mode="local"] .back-local { opacity: 0; }
 html[data-mode="local"] .back-dots { opacity: 0; }
-html[data-mode="local"] .panels { opacity: 1; }
 html[data-mode="local"] .front-remote { opacity: 0; }
 html[data-mode="local"] .front-edges { opacity: 1; }
 html[data-mode="local"] .front-dots { opacity: 1; }
@@ -267,7 +265,6 @@ html[data-mode="local"] .front-dots { opacity: 1; }
 html[data-mode="remote"] .back-remote { opacity: 0; }
 html[data-mode="remote"] .back-local { opacity: .3; }
 html[data-mode="remote"] .back-dots { opacity: .6; }
-html[data-mode="remote"] .panels { opacity: 1; }
 html[data-mode="remote"] .front-remote { opacity: 1; }
 html[data-mode="remote"] .front-edges { opacity: 0; }
 html[data-mode="remote"] .front-dots { opacity: 0; }
@@ -307,9 +304,6 @@ html.tauri-linux[data-mode="remote"] .back-remote { filter: none; }
 .remote-ring { fill: none; stroke-width: 2; stroke-opacity: .8; }
 html[data-mode="remote"] .remote-ring { stroke-opacity: 1; }
 html[data-mode="remote"] .front-remote .remote-line { stroke-width: 2.4; stroke-opacity: 1; }
-
-/* 玻璃带：明显一点，但仍是一层雾 */
-.glass { fill: rgba(255, 255, 255, .10); stroke: rgba(255, 255, 255, .22); stroke-width: 1; }
 
 /* 名字：不参与模糊 */
 .chips { pointer-events: none; }
